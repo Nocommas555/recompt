@@ -21,7 +21,7 @@ resolve source -> detect findings (README read by the LLM) -> build plan
 
 Each stage is a separate module with typed input and output (Pydantic
 models), so stages can be tested alone. Ecosystem knowledge lives in
-small **detector** classes, one per ecosystem or file format. Where
+small **detector** functions, one per ecosystem or file format. Where
 commands run is hidden behind a **Runner** interface: a container
 runner (Linux) and a host runner (macOS, Windows). README prose is read
 through an **LLM backend** interface with Claude and Ollama
@@ -205,14 +205,17 @@ infrastructure with fakes. Only `cli` prompts or exits.
      package installs; any extracted setup step that parses as an
      install line is dropped and its packages kept.
      Selects build-related sections by heading (build, install,
-     dependencies, requirements, compiling) and fenced code blocks,
+     compile/compiling, usage, getting started, quick start,
+     dependencies, requirements, prerequisites; the last three are
+     added with the amendment) and fenced code blocks,
      then calls the LLM backend. The prompt names the build
      container's distribution and package manager
      (`DetectContext.distro`, `.pkg_manager`) so the model picks the
      matching section of a README that lists packages per
      distribution. Its requirements and packages always join the
-     plan; its steps are used only when no other detector produced
-     build steps (planner rule). Everything it returns is marked
+     plan; its steps are the plan's steps only when no other detector
+     produced build steps, and otherwise become the plan's fallback
+     steps (planner rule, Pipeline rules). Everything it returns is marked
      `Source.PROSE` and highlighted in the plan review. No LLM -> the
      documents are skipped with a warning.
 
@@ -220,9 +223,11 @@ infrastructure with fakes. Only `cli` prompts or exits.
    - Source priority: build files > CI > Dockerfile hints > prose. A
      lower-priority source adds requirements or fills missing steps; on
      conflict the higher source wins and a `PlanNote` records both.
-     Prose steps are dropped with a note whenever a higher source has
-     build steps; prose requirements, packages and system needs are
-     always kept.
+     Whenever a higher source has build steps, the prose setup and
+     build steps go into `BuildPlan.fallback_steps` instead of the
+     plan's steps, with a note; prose requirements, packages and system
+     needs are always kept. Prose install lines are never fallback
+     steps (their packages are already in the proposal).
    - System needs from every finding are merged by (kind, name) into
      `BuildPlan.system_needs`; a need is required if any source says
      so.
@@ -266,8 +271,8 @@ infrastructure with fakes. Only `cli` prompts or exits.
      image) and by the host on macOS (brew) and Windows (winget).
    - Each Linux adapter is one set of command templates, not a list of
      packages: `base_setup`, `install(packages)`, `index_update`,
-     `search_files(names)`, `search_pkgconfig(modules)`,
-     `owner_of(path)`. The `index_update`, `search_*` and `owner_of`
+     `search_files(names)`, `search_capability(needs)` (dnf only),
+     `check_name(pkg)`, `owner_of(path)`. The `index_update`, `search_*` and `owner_of`
      rows were run in real containers on 2026-11-26 (Ubuntu noble,
      Fedora latest, Arch latest) and found `libudev.pc`, `libudev.h`
      and `lrelease`; the apt `base_setup` and `install` rows are in use
@@ -327,9 +332,12 @@ infrastructure with fakes. Only `cli` prompts or exits.
    - Elevation: apt, dnf and pacman run as root inside the container.
      brew needs none. winget may show its own UAC prompt; recompt never
      elevates itself.
-   - After installs on the host, recompt rebuilds `PATH` for its own
-     process: known toolchain folders (cargo, Go, Homebrew prefix) plus,
-     on Windows, the user and machine `PATH` from the registry.
+   - After the install steps on a host runner, the pipeline rebuilds
+     `PATH` (`deps.refresh_path`) and gives it to the runner for the
+     remaining steps: known toolchain folders (cargo, Go, Homebrew
+     prefix) plus, on Windows, the user and machine `PATH` from the
+     registry. (Before the amendment `refresh_path` existed but was not
+     called.)
 
 6a. **System-need resolver** (`recompt/pkgmgr/resolve.py`, Linux only)
    - Runs after `runner.start()` and base setup, before the plan
@@ -444,8 +452,9 @@ infrastructure with fakes. Only `cli` prompts or exits.
        | anything else | `docker.io/library/ubuntu:latest` | apt |
 
        Rows also match through `ID_LIKE`: `ubuntu` -> Ubuntu by
-       `UBUNTU_CODENAME`; `debian` without a codename (Kali, Devuan)
-       -> the last row; `fedora` (Nobara) -> Fedora by `VERSION_ID`
+       `UBUNTU_CODENAME`; a derivative that sets `DEBIAN_CODENAME`
+       matches the Debian row first; `debian` without a codename (Kali,
+       Devuan as shipped) -> the last row; `fedora` (Nobara) -> Fedora by `VERSION_ID`
        when that image exists. The last row warns that the program may
        not run on the host.
      - The pipeline picks image, distribution and manager once, at the
@@ -492,6 +501,8 @@ infrastructure with fakes. Only `cli` prompts or exits.
      - `capture(argv, *, root=False, timeout)`: runs one of recompt's
        own commands in the container and returns its full output
        without printing it (`run()` keeps only the last 40 lines).
+       Each `capture` command is written to the run log (today it is
+       not), so the log lists every command run (NFR-1).
        `root=True` uses the root user option, needed for the
        resolver's `index_update` (`apt-get install apt-file`,
        `apt-file update`, `pacman -Fy`); searches and the host check
@@ -530,8 +541,7 @@ infrastructure with fakes. Only `cli` prompts or exits.
      `node_modules`, `.venv`, `venv`, `vendor`, `__pycache__`,
      `target/debug`, every folder named `CMakeFiles` at any depth (CMake
      compiler-probe executables live there, and CI build folders such as
-     `build/release` put it below `build/`), and the toolchain folders
-     under `/opt/recompt`. When any candidate sits inside a folder named
+     `build/release` put it below `build/`). When any candidate sits inside a folder named
      `bin`, only those candidates are kept, so test and helper binaries
      elsewhere in the build tree do not crowd out the app. "Executable" means the
      executable bit on POSIX and `.exe` on Windows. Several candidates
@@ -575,8 +585,9 @@ infrastructure with fakes. Only `cli` prompts or exits.
        them on the host (see Pipeline rules).
 
 9. **LLM backends** (`recompt/llm/`: `base.py`, `claude.py`, `ollama.py`)
-   - Interface: `extract_plan(sections) -> ExtractedPlan`, one Pydantic
-     model shared by both backends.
+   - Interface: `extract_plan(sections, distro, manager) ->
+     ExtractedPlan` (the two arguments are added with the amendment,
+     component 2), one Pydantic model shared by both backends.
    - Claude: `anthropic.Anthropic().messages.parse(model=<config>,
      output_format=ExtractedPlan, ...)`, result in
      `response.parsed_output`; credentials from the SDK's environment
@@ -649,7 +660,7 @@ class Target(BaseModel):
     expected_path: str | None    # relative to working copy; None = find by collector
 
 class PlanNote(BaseModel):
-    kind: Literal["conflict", "skipped", "unavailable", "warning"]
+    kind: Literal["conflict", "skipped", "unavailable", "warning", "hint"]
     message: str
     sources: list[str]           # origins involved
 
@@ -674,8 +685,9 @@ class WorkingCopy(BaseModel):
 class DetectContext(BaseModel):
     host_os: Literal["linux", "macos", "windows"]
     llm: Any | None              # LLMBackend, only used by the readme detector
-    distro: str                  # build distribution: "ubuntu noble", "fedora 45", "arch", "macos", "windows"
-    pkg_manager: Literal["apt", "dnf", "pacman", "brew", "winget"]
+    distro: str = ""             # build distribution: "ubuntu noble", "fedora 45", "arch", "macos", "windows"
+    pkg_manager: Literal["apt", "dnf", "pacman", "brew", "winget"] | None = None
+                                 # defaults keep existing DetectContext(...) calls valid
 
 class StepResult(BaseModel):
     step: Step
@@ -693,8 +705,9 @@ class BuildPlan(BaseModel):
     steps: list[Step]
     requirements: list[Requirement]
     targets: list[Target]
-    notes: list[PlanNote]        # kind also "hint": packages for another manager
+    notes: list[PlanNote]        # "hint" notes: packages for another manager
     system_needs: list[SystemNeed]
+    fallback_steps: list[Step]   # PROSE setup/build steps, run only if the main steps fail
 
 class InstallProposal(BaseModel):
     manager: Literal["apt", "dnf", "pacman", "brew", "winget", "rustup", "go-archive",
@@ -717,12 +730,15 @@ class RunResult(BaseModel):
     missing: list[Requirement]
     missing_host_libraries: list[HostLibrary]
     resolved_needs: list[ResolvedNeed]
-    prompts_asked: int           # excludes the plan review
+    fallback_used: bool          # the README fallback steps ran
+    primary_failure: StepResult | None  # the failed main step, when the fallback ran or was declined
+    prompts_asked: int           # excludes every review
     log_path: str
 ```
 
 The README detector converts `ExtractedPlan` into a `Finding`, setting
-`source=PROSE` and `origin` to the README file; each extracted package
+`source=PROSE` and `origin` to the file of the section each item came
+from (today every step gets the first section's file); each extracted package
 becomes a `Requirement` with its `manager`. The old
 `Step.needs_confirm` flag is removed: the plan review covers every
 step, and the review marks PROSE items.
@@ -740,8 +756,14 @@ step, and the review marks PROSE items.
   replaces the former install and prose-step confirmations.
 - Second review (configure loop, component 6b): same form, listing only
   the packages the configure output led to.
-- `--yes` approves both reviews, including PROSE items (accepted risk,
-  PRD). Without a terminal and without `--yes`, the run stops with
+- Fallback review (Pipeline rules): `UI.review_fallback(failed:
+  StepResult, steps: list[Step]) -> bool`, shown only when a main step
+  fails and the plan has fallback steps. It shows the failed step, the
+  end of its output and the fallback steps, all marked PROSE. The first
+  plan review lists the fallback steps too, marked "used only if the
+  main steps fail", so the user sees them before anything runs.
+- `--yes` approves every review (plan, second, fallback), including
+  PROSE items (accepted risk, PRD). Without a terminal and without `--yes`, the run stops with
   exit 5 at its start (`ui.interactive` is checked first in `_run`,
   except in preview), before the LLM call, the container start and the
   index download. When the user answers no to the first review, the
@@ -758,11 +780,15 @@ step, and the review marks PROSE items.
 | Code | Meaning |
 |---|---|
 | 0 | Runnable result produced |
-| 1 | A build step failed |
+| 1 | A build step failed, including a configure step whose second review was declined, a failure whose fallback review was declined, and a failed fallback step |
 | 2 | Invalid input |
-| 3 | Dependencies not available (no container runtime, or no Podman subordinate ID range) |
+| 3 | Dependencies not available (no container runtime, no Podman subordinate ID range, or the image pull failed after the same-family fallback) |
 | 4 | No runnable program or launch command |
-| 5 | No plan that can run, or the plan was not approved |
+| 5 | No plan that can run, the plan review was declined, or no terminal and no `--yes` |
+
+The PRD's "plan not approved" maps to exit 5 for the first review. A
+declined second review keeps exit 1, because the configure step has
+already failed and that failure stands.
 | 6 | Step time limit exceeded |
 | 130 | Cancelled |
 
@@ -780,11 +806,15 @@ cli ──> pipeline.run(input, options)
           ├─ preview? report.plan(); exit 0      (needs shown unresolved)
           ├─ try:
           │   ├─ runner.start(); base setup                       (3 if no runtime or pull fails)
-          │   ├─ needs? resolve.resolve(needs, runner) ─> [ResolvedNeed] (Linux)
+          │   ├─ needs? resolve_needs(needs, runner) ───> [ResolvedNeed] (Linux)
           │   ├─ ui.review(plan, proposals, resolved) or --yes    (5 if not approved)
           │   ├─ for step: runner.run(step)                       (1 / 6 / 130)
+          │   │     ├─ host runner, after the install steps: PATH = deps.refresh_path()
           │   │     └─ configure failed? configure_errors -> resolve
           │   │           -> ui.review(new packages) -> install -> rerun (max 3 rounds)
+          │   ├─ step failed (exit 1) and plan.fallback_steps?
+          │   │     └─ ui.review_fallback(failed, fallback_steps) or --yes  (1 if declined)
+          │   │           -> for step in fallback_steps: runner.run(step)  (1 / 6 / 130, once)
           │   ├─ collect.result(plan) ────────> RunResult         (4)
           │   └─ container? hostlibs.check(programs, runner) ─> [HostLibrary]
           └─ finally: runner.stop(); report.result(); exit code
@@ -805,6 +835,19 @@ cli ──> pipeline.run(input, options)
   libraries a container-built program needs on the host: they are
   reported with an install command, never installed.
 - Launch steps are never run; v1 returns the launch command.
+- README fallback (PRD FR-2, user decision 2026-11-26): when a setup or
+  build step from a build file or CI fails with a non-zero exit, after
+  the configure loop has run out or found nothing, and the plan has
+  `fallback_steps`, the pipeline shows the fallback review. Approved
+  (or `--yes`) -> the fallback steps run once, in the same container or
+  host working copy, without cleaning earlier output; the configure
+  loop applies to them as to any step. Declined -> exit 1 with the
+  first failure. A timeout (exit 6) or Ctrl-C never triggers the
+  fallback, and the fallback never triggers itself. When the fallback
+  succeeds, the result is collected as usual and the report says the
+  README steps were used; when it fails, the report shows both
+  failures (`primary_failure` and `failed_step`). No fallback steps ->
+  the first failure stands, as before.
 
 ### Error Handling
 
@@ -818,7 +861,7 @@ cli ──> pipeline.run(input, options)
 - Resolver errors (index download fails, search command fails or
   times out) leave the affected needs unresolved with a warning; the
   run continues to the plan review. Ctrl-C during the resolver or a
-  review is a cancel (exit 130). The resolver and both reviews run
+  review is a cancel (exit 130). The resolver and all three reviews run
   inside the same `try/finally` as the steps, so the container is
   always removed.
 - A failed image pull, after the same-family fallback, is exit 3
@@ -884,21 +927,27 @@ cli ──> pipeline.run(input, options)
 |-------------|--------|-------|-------------------|
 | FR-1: inputs, refs, GitHub page URLs, submodules | `auto-test` | unit + integration | pytest: source tests pass |
 | FR-2: detectors incl. CI rules and prose fallback | `auto-test` | unit | pytest: one passing test per fixture |
-| FR-2: README always read; prose steps only without build steps | `auto-test` | unit | pytest: fake LLM called with build steps present; its packages kept, its steps dropped with a note; no LLM -> warning |
+| FR-2: README always read; prose steps only without build steps | `auto-test` | unit | pytest: fake LLM called with build steps present; its packages kept, its steps moved to `fallback_steps` with a note; no LLM -> warning |
+| FR-2: README fallback after failed build-file or CI steps | `auto-test` | unit | pytest: fake runner fails a CI build step -> fallback review -> fallback steps run once; declined -> exit 1, no fallback step run; timeout and Ctrl-C -> no fallback; failed fallback -> both failures reported; no fallback steps -> first failure as before |
 | FR-3: plan with sources; preview runs nothing | `auto-test` | unit | pytest: preview test records zero runner and process calls |
 | FR-3: plan review before any step | `auto-test` | unit | pytest: decline and no-terminal -> exit 5 with no plan step run; `--yes` -> runs; PROSE items marked |
 | FR-6: system needs from build files resolved by file | `auto-test` | unit | pytest: Dolphin-style fixture -> needs `libudev.h`, `udev` (required); recorded search output -> `libudev-dev` / `systemd-devel` / `systemd-libs` |
 | FR-6: package managers in real images | `docker` | integration | pytest -m container: apt, dnf and pacman smoke tests pass |
 | FR-6: configure loop and second review | `auto-test` | unit | pytest: recorded "Could NOT find ZLIB" -> need -> package -> second review -> rerun; 3-round limit; decline -> exit 1 |
 | FR-6: safe package names | `auto-test` | unit | pytest: unsafe names refused and listed; install commands quoted |
-| FR-6: regressions | `manual-run-claude` | integration | Dolphin configures past libudev; m64py finds `lrelease` from its README; Eglantine still builds |
+| FR-6: regressions | `manual-run-claude` | integration | with `--yes --timeout 7200`: Dolphin configures past libudev and the review lists the libudev package (build result recorded, not required); m64py `pip install .` exits 0 with `lrelease` from its README and recompt returns a launch command; Eglantine exits 0 with `bin/eglantine` |
+| FR-2: live LLM extraction per manager | `manual-run-claude` | integration | pytest -m llm: README fixtures plus m64py and per-distribution READMEs pass with apt, dnf and pacman as the container manager |
+| FR-6: host library check per manager | `auto-test` | unit | pytest: fake runner output for apt, dnf and pacman -> owner by `owner_of`; install line only when the family matches; names only after the Ubuntu fallback |
+| FR-6: dnf and pacman on a real host | `manual-run-user` | integration | user run of a CMake project with a pkg-config dependency on Fedora or Arch, or a note that only the 11.6 smoke tests covered them |
+| Host PATH refresh after installs | `auto-test` | unit | pytest: fake host runner; the step after an install step gets the refreshed `PATH` |
+| NFR-1: log lists every command | `auto-test` | unit | pytest: `capture` commands appear in the run log |
 | FR-4: compiled build, program path | `auto-test` | integration | pytest: per-ecosystem builds pass on each OS |
 | FR-5: interpreted setup and launch command | `auto-test` | integration | pytest: Node and Python fixtures return a working launch command |
-| FR-6: install only after approval | `auto-test` | unit + integration | pytest: review declined -> exit 5, no install step run |
+| FR-6: install only after approval | `auto-test` | unit | pytest: review declined -> exit 5, no install step run, the packages that would have been installed reported |
 | FR-7: three OSes | `auto-test` | CI matrix | GitHub Actions: three green jobs |
 | FR-8: exit codes | `auto-test` | unit | pytest: one test per code |
 | FR-9: time limit | `auto-test` | unit + integration | pytest: sleeping step -> exit 6, process tree gone |
-| FR-10: Ctrl-C | `manual-run-claude` | integration | interrupted run exits 130, lists completed steps, no container left |
+| FR-10: Ctrl-C | `docker` | integration | interrupted run exits 130, lists completed steps, no container left |
 | FR-11: reuse working copy | `auto-test` | integration | pytest: second run fetches into the same folder |
 | FR-12: Linux sandbox | `docker` | integration | pytest: mount list, file ownership, canary folder unchanged |
 | Host library check (PRD risk: program may not run on the host) | `auto-test` | unit | pytest: fake runner output -> missing library with its package; present, RUNPATH and no-readelf cases |
@@ -1066,6 +1115,16 @@ plan review.
   - Not adopted: mounting the working copy read-only during lookups (a
     mount cannot change while the container runs). Index caching
     across runs stays a later improvement.
+- From the code-vs-docs review (2026-11-26, Claude): host PATH refresh
+  wired into the pipeline; README headings extended; `hint` note kind;
+  `resolve_needs` name; `capture` commands logged; exit-code table
+  completed.
+- README fallback (user, 2026-11-26): when build-file or CI setup/build
+  steps fail, retry once with the README steps; the fallback has its
+  own review when it is triggered; any failed build-file or CI step
+  triggers it. Following from it (Claude): same container, no cleanup,
+  no fallback on timeout or Ctrl-C, declined -> exit 1, the configure
+  loop also applies to fallback steps.
 
 ---
 

@@ -27,6 +27,10 @@ command).
 
 ### Current State (observed)
 
+As of 2026-11-24, when this PRD was written. Stories 1 to 9 have been
+built since; the tech design's "Current Architecture" section records
+the state at the 2026-11-26 amendment.
+
 - The repository contains only an empty README and a `.gitignore`;
   there is no source code yet — verified via: `git log --oneline -10`
   (one commit, `9b3d117`) and `git diff --stat HEAD` (no changes),
@@ -113,9 +117,12 @@ runnable result without working out the build myself.
          are detected
    - [ ] Build steps are read from supported CI and container files;
          container files are only read for hints, never run
-   - [ ] Build steps are taken from README/INSTALL prose only when no
+   - [ ] Build steps are taken from README/INSTALL prose when no
          build file or CI file yields them; requirements and packages
          are read from those documents on every run (FR-2)
+   - [ ] When the build-file or CI steps fail, recompt tries again once
+         with the build steps from README/INSTALL prose, after the user
+         approves them (FR-2, FR-3)
    - [ ] For each fixture README in the test set, the plan drawn from
          prose matches that fixture's expected plan
    - [ ] When sources disagree, the plan states which source it used
@@ -210,7 +217,7 @@ Linux distributions in v1:
 
 | Host distribution | Build container image | Package manager |
 |---|---|---|
-| Ubuntu, Debian and their derivatives (Mint, Pop!_OS) | same distribution and release | apt |
+| Ubuntu, Debian and their derivatives (Mint, Pop!_OS) | same distribution and release; a Debian derivative that names no Debian release (Kali, Devuan) gets the "any other" row | apt |
 | Fedora | same release | dnf |
 | Arch and its derivatives (Manjaro, EndeavourOS) | newest Arch image (Arch has no releases, so the image can be newer than the host) | pacman |
 | any other | latest Ubuntu LTS, with a warning that the program may not run on the host | apt |
@@ -234,9 +241,14 @@ Risks.
    as a fallback for build steps. The README and other build documents
    are always read with the LLM for requirements and system packages,
    because projects often state them only there, in free text, tables
-   or per-distribution sections. When build files already give steps,
-   the LLM may add requirements and packages only, never steps. With no
-   LLM available, the documents are skipped with a warning.
+   or per-distribution sections. When build files or CI already give
+   steps, the documents' steps are kept as **fallback steps**: if a
+   setup or build step from a build file or CI fails (and the configure
+   loop of FR-6 cannot fix it), recompt runs the fallback steps once,
+   in the same build environment, after a separate review (FR-3). A
+   step that ran out of time (FR-9) or a cancelled run does not trigger
+   the fallback. With no LLM available, the documents are skipped with
+   a warning and there is no fallback.
    - **Priority**: High
    - **Dependencies**: reading prose reliably likely needs an LLM
      [assumption, verify in tech-design]
@@ -253,7 +265,11 @@ Risks.
    - When the configure step reports missing libraries (FR-6), the
      run pauses a second time and shows only the newly found packages;
      nothing more is installed until the user approves them.
-   - `--yes` approves both reviews without pausing, including what the
+   - When the README fallback is triggered (FR-2), the run pauses again
+     and shows the failed step, its error and the fallback steps, all
+     marked as read by the LLM; nothing more runs until the user
+     approves them. Declining keeps the first failure as the result.
+   - `--yes` approves every review without pausing, including what the
      LLM read from documents. Without a terminal and without `--yes`,
      the run stops at its start, before anything runs; the exit code is
      set in the tech design.
@@ -311,7 +327,10 @@ Risks.
 8. **FR-8**: Command-line interface with defined exit codes: success,
    build failure, plan not approved, missing container runtime,
    invalid input, cancelled.
-   The exact codes are set in tech-design.
+   The exact codes are set in tech-design. Declining the plan review is
+   "plan not approved"; declining the second review after a failed
+   configure step, or the fallback review, keeps "build failure",
+   because a step has already failed.
    - **Priority**: High
 
 9. **FR-9**: Every step has a time limit; a step that exceeds it fails
@@ -402,9 +421,10 @@ Risks.
   the user can see it.
 - **Wrong commands or packages from prose.** Plans drawn from README
   text by an LLM can contain wrong or invented commands and packages.
-  Mitigated by taking steps from prose only when build files give none,
-  and by the plan review every run, which marks what came from the LLM
-  (FR-3).
+  Mitigated by running steps from prose only when build files and CI
+  give none, or after their steps failed and the user approved the
+  fallback, and by the plan review every run, which marks what came
+  from the LLM (FR-3).
 - **Prompt injection.** README text is written by the project's
   authors and can contain instructions aimed at the LLM, including
   packages an attacker wants installed. The plan review is the
@@ -477,8 +497,11 @@ Risks.
 - The README and other build documents are always read with the LLM
   for requirements and packages; a fixed text pattern would miss most
   of them and would not stop an attacker (user, 2026-11-26). Steps
-  still come from prose only when build files give none (Claude,
-  2026-11-26).
+  come from prose when build files and CI give none (Claude,
+  2026-11-26); when their steps fail, recompt retries once with the
+  prose steps (user, 2026-11-26). The fallback has its own review when
+  it is triggered, and any failed build-file or CI setup/build step
+  triggers it (user choices, 2026-11-26).
 - Every run pauses after planning for a review of the whole plan
   (user, 2026-11-26); the review is the single approval and replaces
   the install and prose-step confirmations (Claude, 2026-11-26,
