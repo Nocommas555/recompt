@@ -14,6 +14,7 @@ from recompt.models import (
     WorkingCopy,
 )
 from recompt.pipeline import Pipeline, RunOptions
+from recompt.runners.container import image_for
 
 
 def st(kind, cmd, **kw):
@@ -94,7 +95,11 @@ COMPILED = BuildPlan(
 INSTALL = InstallProposal(manager="apt", packages=["x"], commands=[st("install", "apt-get install -y x", as_root=True)])
 
 
-def make(ui, plan=COMPILED, host_os="linux", proposals=(INSTALL,), runner_kw=None, copy=None, collected=None, llm=None):
+FEDORA = image_for({"ID": "fedora", "VERSION_ID": "41"})
+
+
+def make(ui, plan=COMPILED, host_os="linux", proposals=(INSTALL,), runner_kw=None, copy=None, collected=None, llm=None,
+         choice=FEDORA, contexts=None):
     events = ui.events
     runner = FakeRunner(events, **(runner_kw or {}))
     made = []
@@ -104,14 +109,21 @@ def make(ui, plan=COMPILED, host_os="linux", proposals=(INSTALL,), runner_kw=Non
         made.append(kw)
         return runner
 
+    def detect(copy, ctx):
+        events.append("detect")
+        if contexts is not None:
+            contexts.append(ctx)
+        return []
+
     p = Pipeline(
         ui,
         host_os=host_os,
         llm=llm,
+        choose_image=lambda: choice,
         resolve=lambda source, ref: events.append("resolve") or (copy or WorkingCopy(path="/w", in_place=False, url="u")),
-        detect=lambda copy, ctx: events.append("detect") or [],
+        detect=detect,
         build_plan=lambda findings, **kw: events.append("plan") or plan.model_copy(deep=True),
-        propose=lambda reqs, host: events.append("propose") or list(proposals),
+        propose=lambda reqs, host, **kw: events.append("propose") or list(proposals),
         missing=lambda reqs, host: [r for r in reqs],
         make_runner=make_runner,
         collect=lambda plan, workdir, started, host: events.append("collect") or (collected or Collected(programs=["/w/target/release/tool"])),
@@ -149,6 +161,42 @@ def test_stage_order_on_linux_and_installs_not_prompted():
     assert [s.command for s in runner.ran] == ["apt-get install -y x", ["cargo", "build", "--release"]]
     assert result.status == "ok" and result.program_path == "/w/target/release/tool"
     assert len(result.completed_steps) == 2
+
+
+def test_linux_image_is_picked_once_and_passed_to_detection_and_runner():
+    ui, contexts = FakeUI(), []
+    p, _, made = make(ui, contexts=contexts)
+    p.run(opts())
+    [ctx] = contexts
+    assert (ctx.distro, ctx.pkg_manager) == ("fedora 41", "dnf")
+    assert made[0]["image"] is FEDORA
+
+
+@pytest.mark.parametrize("host_os, choice, manager", [("linux", FEDORA, "dnf"), ("macos", None, "brew"),
+                                                      ("windows", None, "winget")])
+def test_build_manager_reaches_the_planner_and_the_proposal(host_os, choice, manager):
+    ui, seen = FakeUI(), {}
+    p, _, _ = make(ui, host_os=host_os, choice=choice)
+    p.build_plan = lambda findings, **kw: seen.setdefault("plan", kw["manager"]) and COMPILED.model_copy(deep=True)
+    p.propose = lambda reqs, host, **kw: seen.setdefault("propose", kw["manager"]) and []
+    p.run(opts(preview=True))
+    assert seen == {"plan": manager, "propose": manager}
+
+
+def test_runner_gets_the_ui_command_logger():
+    ui = FakeUI()
+    ui.log_command = lambda text: None
+    p, _, made = make(ui)
+    p.run(opts())
+    assert made[0]["log_command"] is ui.log_command
+
+
+@pytest.mark.parametrize("host_os, distro, manager", [("macos", "macos", "brew"), ("windows", "windows", "winget")])
+def test_macos_and_windows_context_names_the_host_manager(host_os, distro, manager):
+    ui, contexts = FakeUI(), []
+    p, _, _ = make(ui, host_os=host_os, contexts=contexts, choice=None)
+    p.run(opts(yes=True))
+    assert (contexts[0].distro, contexts[0].pkg_manager) == (distro, manager)
 
 
 def test_preview_stops_after_plan_without_runner():

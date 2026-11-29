@@ -30,15 +30,36 @@ def _origins(steps: list[Step]) -> list[str]:
 
 
 def _requirements(groups: dict[Source, list[Finding]]) -> list[Requirement]:
-    merged: dict[str, Requirement] = {}
+    merged: dict[tuple[str, str | None], Requirement] = {}
     for source in PRIORITY:
         for req in (r for f in groups[source] for r in f.requirements):
-            kept = merged.get(req.tool)
+            key = (req.tool, req.manager)
+            kept = merged.get(key)
             if kept is None:
-                merged[req.tool] = req
+                merged[key] = req
             elif kept.min_version is None and req.min_version:
-                merged[req.tool] = kept.model_copy(update={"min_version": req.min_version})
+                merged[key] = kept.model_copy(update={"min_version": req.min_version})
     return list(merged.values())
+
+
+def _split_foreign(requirements: list[Requirement], manager: str | None) -> tuple[list[Requirement], list[PlanNote]]:
+    if manager is None:
+        return requirements, []
+    kept = [r for r in requirements if r.manager in (None, manager)]
+    foreign: dict[str, list[Requirement]] = {}
+    for req in requirements:
+        if req.manager not in (None, manager):
+            foreign.setdefault(req.manager, []).append(req)
+    hints = [
+        PlanNote(
+            kind="hint",
+            message=f"Packages for {other}, not installed because this build uses {manager}: "
+            + ", ".join(r.tool for r in reqs),
+            sources=sorted({r.origin for r in reqs}),
+        )
+        for other, reqs in foreign.items()
+    ]
+    return kept, hints
 
 
 def _with_cmake_options(steps: list[Step], findings: list[Finding], notes: list[PlanNote]) -> list[Step]:
@@ -114,6 +135,7 @@ def build_plan(
     copy: WorkingCopy,
     host_os: str,
     readme_fallback: ReadmeFallback | None,
+    manager: str | None = None,
 ) -> BuildPlan:
     findings = list(findings)
     if not _work(findings) and readme_fallback is not None:
@@ -167,7 +189,8 @@ def build_plan(
         if command:
             steps.append(Step(kind="launch", command=command, source=primary_source, origin="launch resolver"))
 
-    requirements = _requirements(groups)
+    requirements, hints = _split_foreign(_requirements(groups), manager)
+    notes += hints
     if needs_ninja and not any(r.tool == "ninja" for r in requirements):
         requirements.append(Requirement(tool="ninja", source=Source.CI, origin="CI CMake generator"))
 

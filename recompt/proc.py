@@ -55,6 +55,7 @@ def run_process(
     timeout: float,
     on_output: Callable[[str], None],
     host_os: str | None = None,
+    on_error: Callable[[str], None] | None = None,
 ) -> int:
     host_os = host_os or current_os()
     process = subprocess.Popen(
@@ -63,23 +64,31 @@ def run_process(
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE if on_error else subprocess.STDOUT,
         text=True,
         errors="replace",
         bufsize=1,
         **popen_options(host_os),
     )
-    reader = threading.Thread(target=_pump, args=(process.stdout, on_output), daemon=True)
-    reader.start()
+    readers = [threading.Thread(target=_pump, args=(process.stdout, on_output), daemon=True)]
+    if on_error:
+        readers.append(threading.Thread(target=_pump, args=(process.stderr, on_error), daemon=True))
+    for reader in readers:
+        reader.start()
+
+    def join() -> None:
+        for reader in readers:
+            reader.join(GRACE_SECONDS)
+
     try:
         code = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_tree(process, host_os)
-        reader.join(GRACE_SECONDS)
+        join()
         raise StepTimeoutError(f"Step exceeded the time limit of {timeout:g} seconds") from None
     except KeyboardInterrupt:
         kill_tree(process, host_os)
-        reader.join(GRACE_SECONDS)
+        join()
         raise CancelledError("Cancelled by the user") from None
-    reader.join(GRACE_SECONDS)
+    join()
     return code

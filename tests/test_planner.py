@@ -157,6 +157,39 @@ def test_project_kind_for_ci_or_prose_only(kinds, expected):
     assert plan([f]).project_kind == expected
 
 
+def tagged(tool, manager, source=Source.CI, origin="ci.yml:b"):
+    return Requirement(tool=tool, source=source, origin=origin, manager=manager)
+
+
+def test_requirements_merge_on_tool_and_manager():
+    ci = Finding(detector="github_actions", requirements=[tagged("cmake", "apt"), tagged("cmake", "brew")])
+    p = plan([RUST, ci])
+    assert {(q.tool, q.manager) for q in p.requirements} >= {("cmake", "apt"), ("cmake", "brew")}
+
+
+def test_packages_for_another_manager_become_hint_notes():
+    ci = Finding(
+        detector="github_actions",
+        requirements=[tagged("libudev-dev", "apt"), tagged("libx11-dev", "apt"), tagged("systemd-devel", "dnf")],
+    )
+    docker = Finding(detector="dockerfile", requirements=[tagged("musl-dev", "apk", Source.DOCKERFILE, "Dockerfile")])
+    p = build_plan([RUST, ci, docker], copy=COPY, host_os="linux", readme_fallback=None, manager="dnf")
+    assert {(q.tool, q.manager) for q in p.requirements} == {("cargo", None), ("systemd-devel", "dnf")}
+    hints = [n for n in p.notes if n.kind == "hint"]
+    assert len(hints) == 2
+    apt_hint = next(n for n in hints if "apt" in n.message)
+    assert "libudev-dev" in apt_hint.message and "libx11-dev" in apt_hint.message
+    assert apt_hint.sources == ["ci.yml:b"]
+    assert any("musl-dev" in n.message and n.sources == ["Dockerfile"] for n in hints)
+
+
+def test_without_a_manager_tagged_requirements_are_kept():
+    ci = Finding(detector="github_actions", requirements=[tagged("libudev-dev", "apt")])
+    p = plan([RUST, ci])
+    assert "libudev-dev" in {q.tool for q in p.requirements}
+    assert not any(n.kind == "hint" for n in p.notes)
+
+
 def test_targets_come_from_the_primary_source_and_several_are_returned():
     f = RUST.model_copy(update={"targets": [Target(name="a"), Target(name="b")]})
     assert [t.name for t in plan([f, CI]).targets] == ["a", "b"]

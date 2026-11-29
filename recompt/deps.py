@@ -4,12 +4,13 @@ import subprocess
 from typing import Callable
 
 from recompt.models import InstallProposal, Requirement, Step
-from recompt.pkgmgr import apt, brew, winget
+from recompt.pkgmgr import apt, brew, dnf, pacman, winget
 from recompt.pkgmgr.toolchains import TOOLCHAINS
 
 Which = Callable[[str], str | None]
 RunVersion = Callable[[list[str]], str]
 ADAPTERS = {"linux": apt, "macos": brew, "windows": winget}
+LINUX_ADAPTERS = {"apt": apt, "dnf": dnf, "pacman": pacman}
 
 
 def run_version(command: list[str]) -> str:
@@ -55,10 +56,12 @@ def propose(
     *,
     which: Which = shutil.which,
     run_version: RunVersion = run_version,
+    manager: str | None = None,
 ) -> list[InstallProposal]:
     if host_os != "linux":
         requirements = missing(requirements, host_os, which=which, run_version=run_version)
-    return ADAPTERS[host_os].propose(requirements)
+        return ADAPTERS[host_os].propose(requirements)
+    return LINUX_ADAPTERS[manager or "apt"].propose(requirements)
 
 
 def install_steps(proposals: list[InstallProposal], *, approved: bool) -> list[Step]:

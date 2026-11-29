@@ -9,11 +9,14 @@ class Source(str, Enum):
     CI = "ci"
     DOCKERFILE = "dockerfile"
     PROSE = "prose"
+    CONFIGURE = "configure"
 
 
 HostOS = Literal["linux", "macos", "windows"]
 Shell = Literal["exec", "sh", "bash", "pwsh", "cmd"]
 StepKind = Literal["install", "setup", "build", "launch"]
+PkgManager = Literal["apt", "dnf", "pacman", "brew", "winget"]
+NeedKind = Literal["pkgconfig", "header", "library", "cmake-config", "tool"]
 
 
 class Requirement(BaseModel):
@@ -21,6 +24,31 @@ class Requirement(BaseModel):
     min_version: str | None = None
     source: Source
     origin: str = ""
+    manager: str | None = None
+
+
+class SystemNeed(BaseModel):
+    kind: NeedKind
+    name: str
+    path_suffixes: list[str] = Field(default_factory=list)
+    required: bool = True
+    in_if: bool = False
+    guess: bool = False
+    source: Source = Source.BUILD_FILE
+    origin: str = ""
+
+
+class ProposedPackage(BaseModel):
+    name: str
+    source: Source
+    origin: str = ""
+
+
+class ResolvedNeed(BaseModel):
+    need: SystemNeed
+    package: str | None = None
+    candidates: list[str] = Field(default_factory=list)
+    rule: str = ""
 
 
 class Step(BaseModel):
@@ -40,7 +68,7 @@ class Target(BaseModel):
 
 
 class PlanNote(BaseModel):
-    kind: Literal["conflict", "skipped", "unavailable", "warning"]
+    kind: Literal["conflict", "skipped", "unavailable", "warning", "hint"]
     message: str
     sources: list[str] = Field(default_factory=list)
 
@@ -52,6 +80,7 @@ class Finding(BaseModel):
     steps: list[Step] = Field(default_factory=list)
     targets: list[Target] = Field(default_factory=list)
     notes: list[PlanNote] = Field(default_factory=list)
+    system_needs: list[SystemNeed] = Field(default_factory=list)
     cmake_options: list[str] = Field(default_factory=list)
     cmake_generator: str | None = None
     cmake_build_dir: str | None = None
@@ -67,6 +96,8 @@ class WorkingCopy(BaseModel):
 class DetectContext(BaseModel):
     host_os: HostOS
     llm: Any | None = None
+    distro: str = ""
+    pkg_manager: PkgManager | None = None
 
 
 class StepResult(BaseModel):
@@ -88,8 +119,14 @@ class ExtractedStep(BaseModel):
     cwd: str = "."
 
 
+class ExtractedPackage(BaseModel):
+    manager: str
+    name: str
+
+
 class ExtractedPlan(BaseModel):
     requirements: list[ExtractedRequirement] = Field(default_factory=list)
+    packages: list[ExtractedPackage] = Field(default_factory=list)
     steps: list[ExtractedStep] = Field(default_factory=list)
 
 
@@ -99,10 +136,11 @@ class BuildPlan(BaseModel):
     requirements: list[Requirement] = Field(default_factory=list)
     targets: list[Target] = Field(default_factory=list)
     notes: list[PlanNote] = Field(default_factory=list)
+    system_needs: list[SystemNeed] = Field(default_factory=list)
 
 
 class InstallProposal(BaseModel):
-    manager: Literal["apt", "brew", "winget", "rustup", "go-archive", "npm", "pip", "report-only"]
+    manager: Literal["apt", "dnf", "pacman", "brew", "winget", "rustup", "go-archive", "npm", "pip", "report-only"]
     packages: list[str] = Field(default_factory=list)
     commands: list[Step] = Field(default_factory=list)
 
@@ -130,5 +168,6 @@ class RunResult(BaseModel):
     error_output: str | None = None
     missing: list[Requirement] = Field(default_factory=list)
     missing_host_libraries: list[HostLibrary] = Field(default_factory=list)
+    resolved_needs: list[ResolvedNeed] = Field(default_factory=list)
     prompts_asked: int = 0
     log_path: str = ""

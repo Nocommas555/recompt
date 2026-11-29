@@ -119,13 +119,13 @@ def detect(copy: WorkingCopy, ctx: DetectContext) -> list[Finding]:
         if NOT_FOR_BUILDING.search(item.get("name", "")) or NOT_FOR_BUILDING.search(run):
             finding.notes.append(PlanNote(kind="skipped", message=f"CI step not needed to build: {label}", sources=[origin]))
             continue
-        steps, requirements = process_script(
+        steps, requirements, notes = process_script(
             run.splitlines(),
             origin=origin,
             shell=SHELLS.get(item.get("shell", ""), default_shell),
             cwd=item.get("working-directory", "."),
-            host_os=ctx.host_os,
         )
         finding.steps += steps
         finding.requirements += requirements
+        finding.notes += notes
     return [finding]

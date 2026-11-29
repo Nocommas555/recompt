@@ -1,6 +1,6 @@
 import pytest
 
-from recompt.errors import BuildFailedError, DepsMissingError, StepTimeoutError
+from recompt.errors import BuildFailedError, CancelledError, DepsMissingError, StepTimeoutError
 from recompt.models import Source, Step
 from recompt.runners.container import (
     LATEST_IMAGE,
@@ -17,24 +17,56 @@ from recompt.runners.container import (
 # --- image mapping (8.6) ---
 
 
+LIB = "docker.io/library/"
+
+
 @pytest.mark.parametrize(
-    "release, image",
+    "release, image, distro, manager, fallback",
     [
-        ({"ID": "pop", "VERSION_ID": "24.04", "UBUNTU_CODENAME": "noble"}, "docker.io/library/ubuntu:noble"),
-        ({"ID": "linuxmint", "VERSION_ID": "22", "UBUNTU_CODENAME": "noble"}, "docker.io/library/ubuntu:noble"),
-        ({"ID": "kali", "DEBIAN_CODENAME": "bookworm"}, "docker.io/library/debian:bookworm"),
-        ({"ID": "ubuntu", "VERSION_ID": "22.04"}, "docker.io/library/ubuntu:22.04"),
-        ({"ID": "debian", "VERSION_ID": "12"}, "docker.io/library/debian:12"),
+        ({"ID": "pop", "VERSION_ID": "24.04", "UBUNTU_CODENAME": "noble"}, "ubuntu:noble", "ubuntu noble", "apt", "ubuntu:latest"),
+        ({"ID": "linuxmint", "VERSION_ID": "22", "UBUNTU_CODENAME": "noble"}, "ubuntu:noble", "ubuntu noble", "apt", "ubuntu:latest"),
+        ({"ID": "kali", "ID_LIKE": "debian", "DEBIAN_CODENAME": "bookworm"}, "debian:bookworm", "debian bookworm", "apt", "debian:latest"),
+        ({"ID": "ubuntu", "VERSION_ID": "22.04"}, "ubuntu:22.04", "ubuntu 22.04", "apt", "ubuntu:latest"),
+        ({"ID": "debian", "VERSION_ID": "12"}, "debian:12", "debian 12", "apt", "debian:latest"),
+        ({"ID": "fedora", "VERSION_ID": "41"}, "fedora:41", "fedora 41", "dnf", "fedora:latest"),
+        ({"ID": "nobara", "ID_LIKE": "rhel centos fedora", "VERSION_ID": "40"}, "fedora:40", "fedora 40", "dnf", "fedora:latest"),
+        ({"ID": "arch"}, "archlinux:latest", "arch", "pacman", None),
+        ({"ID": "manjaro", "ID_LIKE": "arch"}, "archlinux:latest", "arch", "pacman", None),
     ],
 )
-def test_known_distros_map_to_matching_images(release, image):
-    assert image_for(release) == (image, None)
+def test_known_distros_map_to_image_distro_and_manager(release, image, distro, manager, fallback):
+    choice = image_for(release)
+    assert choice.image == LIB + image
+    assert (choice.distro, choice.manager, choice.matches_host) == (distro, manager, True)
+    assert choice.fallback_image == (LIB + fallback if fallback else None)
 
 
-def test_unknown_distro_falls_back_to_latest_lts_with_warning():
-    image, warning = image_for({"ID": "fedora", "VERSION_ID": "41"})
-    assert image == LATEST_IMAGE
-    assert "may not run" in warning
+def test_arch_image_carries_a_no_releases_notice():
+    assert "no releases" in image_for({"ID": "arch"}).warning
+
+
+def test_debian_derivative_without_codename_uses_ubuntu_latest():
+    choice = image_for({"ID": "kali", "ID_LIKE": "debian", "VERSION_ID": "2025.1"})
+    assert choice.image == LATEST_IMAGE and choice.manager == "apt"
+    assert choice.matches_host is False and "may not run" in choice.warning
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        {"ID": "opensuse-tumbleweed", "ID_LIKE": "opensuse suse"},
+        {},
+        {"ID": "rhel", "ID_LIKE": "fedora", "VERSION_ID": "9.4"},
+        {"ID": "centos", "ID_LIKE": "rhel fedora", "VERSION_ID": "9"},
+        {"ID": "rocky", "ID_LIKE": "rhel centos fedora", "VERSION_ID": "9.4"},
+        {"ID": "almalinux", "ID_LIKE": "rhel centos fedora", "VERSION_ID": "9.4"},
+        {"ID": "ol", "ID_LIKE": "fedora", "VERSION_ID": "9.4"},
+    ],
+)
+def test_unknown_distro_falls_back_to_latest_lts_with_warning(release):
+    choice = image_for(release)
+    assert choice.image == LATEST_IMAGE and choice.fallback_image is None
+    assert choice.matches_host is False and "may not run" in choice.warning
 
 
 def test_parse_os_release():
@@ -120,7 +152,8 @@ def test_user_options_per_runtime_mode(rt, start, build):
 # --- lifecycle (8.10) ---
 
 
-def make_runner(rt=Runtime("docker", False), run_cmd=None, run_process=None, image="docker.io/library/ubuntu:noble"):
+def make_runner(rt=Runtime("docker", False), run_cmd=None, run_process=None, image="docker.io/library/ubuntu:noble",
+                fallback_image="docker.io/library/ubuntu:latest"):
     processes = []
 
     def default_process(argv, **kw):
@@ -131,6 +164,7 @@ def make_runner(rt=Runtime("docker", False), run_cmd=None, run_process=None, ima
         workdir="/home/me/proj",
         runtime=rt,
         image=image,
+        fallback_image=fallback_image,
         timeout=30,
         on_output=lambda _: None,
         run_id="abc123",
@@ -150,8 +184,8 @@ def test_start_command_and_base_setup():
     run = fake_cmd()
     r, processes = make_runner(run_cmd=run)
     r.start()
-    start = run.calls[0]
-    assert start[:2] == ["docker", "run"]
+    assert run.calls[0] == ["docker", "image", "inspect", "docker.io/library/ubuntu:noble"]
+    [start] = [c for c in run.calls if c[:2] == ["docker", "run"]]
     for flag in ("-d", "--rm", "--init"):
         assert flag in start
     assert start[start.index("--name") + 1] == "recompt-abc123"
@@ -170,15 +204,55 @@ def test_start_command_and_base_setup():
     assert "safe.directory" in script and "/opt/recompt/home" in script
 
 
-def test_failed_pull_retries_with_latest_lts_and_warns():
-    def run_result(args):
-        return CmdResult(125, "", "manifest unknown") if "docker.io/library/ubuntu:mantic" in args else CmdResult(0, "", "")
+def missing_images(*absent):
+    def result(args):
+        return CmdResult(125, "", "manifest unknown") if args[-1] in absent else CmdResult(0, "", "")
 
-    run = fake_cmd({("docker", "run"): run_result})
-    r, _ = make_runner(run_cmd=run, image="docker.io/library/ubuntu:mantic")
+    return result
+
+
+def test_present_image_is_not_pulled():
+    run = fake_cmd()
+    r, _ = make_runner(run_cmd=run)
     r.start()
-    assert run.calls[1][-3] == LATEST_IMAGE
-    assert any("mantic" in w for w in r.warnings)
+    assert not any(c[:2] == ["docker", "pull"] for c in run.calls)
+
+
+def test_missing_image_is_pulled():
+    run = fake_cmd({("docker", "image", "inspect"): missing_images(LIB + "ubuntu:noble")})
+    r, _ = make_runner(run_cmd=run)
+    r.start()
+    assert ["docker", "pull", LIB + "ubuntu:noble"] in run.calls
+    [start] = [c for c in run.calls if c[:2] == ["docker", "run"]]
+    assert start[-3] == LIB + "ubuntu:noble"
+
+
+def test_failed_pull_falls_back_within_the_family_and_warns():
+    absent = missing_images(LIB + "fedora:99")
+    run = fake_cmd({("docker", "image", "inspect"): absent, ("docker", "pull"): absent})
+    r, _ = make_runner(run_cmd=run, image=LIB + "fedora:99", fallback_image=LIB + "fedora:latest")
+    r.start()
+    [start] = [c for c in run.calls if c[:2] == ["docker", "run"]]
+    assert start[-3] == LIB + "fedora:latest"
+    assert any("fedora:99" in w and "fedora:latest" in w for w in r.warnings)
+
+
+def test_failed_pull_without_fallback_is_deps_missing():
+    absent = missing_images(LIB + "archlinux:latest")
+    run = fake_cmd({("docker", "image", "inspect"): absent, ("docker", "pull"): absent})
+    r, _ = make_runner(run_cmd=run, image=LIB + "archlinux:latest", fallback_image=None)
+    with pytest.raises(DepsMissingError) as exc:
+        r.start()
+    assert "archlinux:latest" in exc.value.message
+    assert not any(c[:2] == ["docker", "run"] for c in run.calls)
+
+
+def test_failed_pull_of_fallback_too_is_deps_missing():
+    absent = missing_images(LIB + "fedora:99", LIB + "fedora:latest")
+    run = fake_cmd({("docker", "image", "inspect"): absent, ("docker", "pull"): absent})
+    r, _ = make_runner(run_cmd=run, image=LIB + "fedora:99", fallback_image=LIB + "fedora:latest")
+    with pytest.raises(DepsMissingError):
+        r.start()
 
 
 def test_container_that_cannot_start_is_build_failure():
@@ -275,15 +349,64 @@ def test_commit_and_launch_command():
     assert "sleep" not in cmd
 
 
-def test_capture_runs_in_the_container_as_build_user_and_returns_full_output():
-    lines = "\n".join(f"line {i}" for i in range(100))
-    run = fake_cmd({("docker", "exec"): CmdResult(0, lines, "")})
-    r, processes = make_runner(run_cmd=run)
+def capturing_runner(code=0, out=(), err=(), raises=None, **kw):
+    calls, seen, commands = [], [], []
+
+    def process(argv, *, on_output, on_error=None, timeout, **rest):
+        calls.append({"argv": argv, "timeout": timeout, **rest})
+        if raises:
+            raise raises
+        for line in out:
+            on_output(line)
+        for line in err:
+            (on_error or on_output)(line)
+        return code
+
+    run = fake_cmd()
+    r = ContainerRunner(workdir="/home/me/proj", runtime=Runtime("docker", False), image="i", timeout=30,
+                        on_output=seen.append, run_id="abc123", uid=1000, gid=1001, run_cmd=run,
+                        run_process=process, log_command=commands.append, **kw)
+    return r, calls, seen, commands, run
+
+
+def test_capture_runs_as_build_user_and_returns_full_stdout_and_stderr_apart():
+    lines = [f"line {i}" for i in range(100)]
+    r, calls, seen, _, _ = capturing_runner(out=lines, err=["warning: x"])
     got = r.capture(["readelf", "-d", "/src/bin/app"])
-    argv = run.calls[-1]
+    argv = calls[0]["argv"]
     assert argv[:2] == ["docker", "exec"]
     assert argv[argv.index("--user") + 1] == "1000:1001"
     assert argv[argv.index("-w") + 1] == "/src"
     assert argv[-4:] == ["recompt-abc123", "readelf", "-d", "/src/bin/app"]
-    assert got.returncode == 0 and got.stdout == lines
-    assert processes == []
+    assert got.returncode == 0 and got.stdout == "\n".join(lines) + "\n" and got.stderr == "warning: x\n"
+    assert calls[0]["timeout"] == 120
+    assert seen == []
+
+
+def test_capture_as_root_runs_in_the_root_folder():
+    r, calls, *_ = capturing_runner()
+    r.capture(["pacman", "-Fy"], root=True, timeout=600)
+    argv = calls[0]["argv"]
+    assert argv[argv.index("--user") + 1] == "0:0" and argv[argv.index("-w") + 1] == "/"
+    assert calls[0]["timeout"] == 600
+
+
+@pytest.mark.parametrize("error", [StepTimeoutError("slow"), CancelledError("stop")])
+def test_capture_timeout_or_ctrl_c_removes_the_container(error):
+    r, _, _, _, run = capturing_runner(raises=error)
+    with pytest.raises(type(error)):
+        r.capture(["apt-file", "update"], root=True)
+    assert ["docker", "rm", "-f", "recompt-abc123"] in run.calls
+
+
+def test_capture_can_stream_after_a_notice():
+    r, _, seen, _, _ = capturing_runner(out=["Get:1 ...", "Get:2 ..."])
+    got = r.capture(["apt-file", "update"], root=True, stream=True, notice="Downloading the apt file index (about 410 MB)")
+    assert seen == ["Downloading the apt file index (about 410 MB)", "Get:1 ...", "Get:2 ..."]
+    assert "Get:2" in got.stdout
+
+
+def test_every_capture_command_is_logged():
+    r, _, _, commands, _ = capturing_runner()
+    r.capture(["dpkg-query", "-S", "/usr/include/a b.h"])
+    assert commands == ["dpkg-query -S '/usr/include/a b.h'"]

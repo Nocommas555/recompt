@@ -84,9 +84,12 @@ class Pipeline:
         host_libraries=hostlibs.host_library_names,
         clock=time.time,
         run_id: str | None = None,
+        choose_image=runners.host_image,
     ):
         self.ui = ui
         self.host_os = host_os
+        self.choose_image = choose_image
+        self.image = None
         self.llm = NoticingBackend(llm, ui) if llm is not None and llm.name == "claude" else llm
         self.resolve = resolve or (lambda value, ref: source.resolve(value, ref))
         self.detect = detect
@@ -160,21 +163,33 @@ class Pipeline:
             message += "\n  No apt package in the build container provides: " + ", ".join(unowned)
         self.ui.warn(message)
 
+    def _context(self) -> DetectContext:
+        if self.host_os != "linux":
+            manager = "brew" if self.host_os == "macos" else "winget"
+            return DetectContext(host_os=self.host_os, llm=self.llm, distro=self.host_os, pkg_manager=manager)
+        self.image = self.choose_image()
+        return DetectContext(host_os=self.host_os, llm=self.llm, distro=self.image.distro,
+                             pkg_manager=self.image.manager)
+
     def _run(self, opts: RunOptions) -> RunResult:
         copy = self.resolve(opts.source, opts.ref)
         if copy.in_place:
             self.ui.warn(f"Building in place: build output is written into {copy.path}")
-        ctx = DetectContext(host_os=self.host_os, llm=self.llm)
+        ctx = self._context()
         findings = self.detect(copy, ctx)
         plan = self.build_plan(
-            findings, copy=copy, host_os=self.host_os, readme_fallback=lambda: self.readme(copy, ctx)
+            findings,
+            copy=copy,
+            host_os=self.host_os,
+            readme_fallback=lambda: self.readme(copy, ctx),
+            manager=ctx.pkg_manager,
         )
         if len(plan.targets) > 1:
             chosen = self._choose("Several programs can be built. Which one?", [t.name for t in plan.targets])
             plan.targets = [t for t in plan.targets if t.name == chosen]
 
         skip_proposals = self.host_os == "linux" and opts.host_build
-        self._proposals = [] if skip_proposals else self.propose(plan.requirements, self.host_os)
+        self._proposals = [] if skip_proposals else self.propose(plan.requirements, self.host_os, manager=ctx.pkg_manager)
         self.ui.show_plan(plan, self._proposals)
         if opts.preview:
             return self.result
@@ -188,7 +203,8 @@ class Pipeline:
 
         runner = self.make_runner(
             host_os=self.host_os, host_build=opts.host_build, workdir=copy.path, timeout=opts.timeout,
-            on_output=self.ui.output, run_id=self.run_id, env=dict(os.environ),
+            on_output=self.ui.output, run_id=self.run_id, env=dict(os.environ), image=self.image,
+            log_command=getattr(self.ui, "log_command", None),
         )
         started = self.clock()
         try:

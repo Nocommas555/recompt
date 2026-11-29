@@ -33,10 +33,8 @@ def test_gitlab_falls_back_to_first_job_with_script_and_handles_installs(tmp_pat
         "job2": {"script": ["other"]},
     }
     [f] = gitlab_ci.detect(gitlab(tmp_path, data), ctx())
-    assert "cmake" in {r.tool for r in f.requirements}
-    assert [s.kind for s in f.steps] == ["install", "build"]
-    assert f.steps[0].command == "apt-get install -y cmake"
-    assert f.steps[1].command == "make"
+    assert ("cmake", "apt") in {(r.tool, r.manager) for r in f.requirements}
+    assert [(s.kind, s.command) for s in f.steps] == [("build", "make")]
 
 
 def test_dockerfile_gives_requirements_only_and_expose_note(tmp_path):
@@ -50,10 +48,28 @@ def test_dockerfile_gives_requirements_only_and_expose_note(tmp_path):
         "RUN make\n"
     )
     [f] = dockerfile.detect(make_project(tmp_path, {"Dockerfile": content}), ctx())
-    assert {r.tool for r in f.requirements} == {"libssl-dev", "cmake", "musl-dev", "zlib-devel"}
+    assert {(r.tool, r.manager) for r in f.requirements} == {
+        ("libssl-dev", "apt"), ("cmake", "apt"), ("musl-dev", "apk"), ("zlib-devel", "dnf"),
+    }
     assert all(r.source == Source.DOCKERFILE for r in f.requirements)
     assert f.steps == []
     assert any(n.kind == "warning" and "8080" in n.message for n in f.notes)
+
+
+def test_gitlab_install_line_refuses_unsafe_names(tmp_path):
+    data = {"job1": {"script": ["apt-get install -y cmake x;curl", "make"]}}
+    [f] = gitlab_ci.detect(gitlab(tmp_path, data), ctx())
+    assert {r.tool for r in f.requirements} == {"cmake"}
+    assert [s.command for s in f.steps] == ["make"]
+    assert any(n.kind == "warning" and "x;curl" in n.message for n in f.notes)
+
+
+def test_dockerfile_refuses_unsafe_names(tmp_path):
+    content = "FROM ubuntu:24.04\nRUN apt-get install -y libssl-dev `id` $(id)\n"
+    [f] = dockerfile.detect(make_project(tmp_path, {"Dockerfile": content}), ctx())
+    assert {r.tool for r in f.requirements} == {"libssl-dev"}
+    [note] = [n for n in f.notes if "unsafe" in n.message]
+    assert note.kind == "warning" and "`id`" in note.message and "$(id)" in note.message
 
 
 def test_no_dockerfile_gives_no_finding(tmp_path):

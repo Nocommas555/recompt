@@ -1,11 +1,15 @@
 import re
+from typing import NamedTuple
 
-from recompt.models import Requirement, Source, Step
+from recompt.models import PlanNote, Requirement, Source, Step
+from recompt.pkgmgr.names import is_safe_name, refused_message
 
 INSTALL = re.compile(
-    r"^(?:sudo\s+)?(?:(?P<apt>apt-get|apt)\s+install|brew\s+install|choco\s+install|winget\s+install"
-    r"|apk\s+add|(?:dnf|yum)\s+install)\b(?P<rest>.*)$"
+    r"^(?:sudo\s+)?(?:(?P<apt>apt-get|apt)\s+install|(?P<dnf>dnf|yum)\s+install|(?P<pacman>pacman)\s+-S[a-z]*"
+    r"|(?P<apk>apk)\s+add|(?P<brew>brew)\s+install|(?P<choco>choco)\s+install|(?P<winget>winget)\s+install)"
+    r"(?=\s|$)(?P<rest>.*)$"
 )
+MANAGERS = ("apt", "dnf", "pacman", "apk", "brew", "choco", "winget")
 APT_UPDATE = re.compile(r"^(?:sudo\s+)?(?:apt-get|apt)\s+update\b")
 NOT_FOR_BUILDING = re.compile(
     r"\b(test|tests|check|lint|clippy|fmt|format|coverage|codecov|upload|deploy|publish)\b", re.I
@@ -13,25 +17,30 @@ NOT_FOR_BUILDING = re.compile(
 SHELL_STOP = {"&&", "||", ";", "|"}
 
 
-def parse_install(line: str) -> tuple[bool, list[str]] | None:
+class Install(NamedTuple):
+    manager: str
+    packages: list[str]
+    refused: list[str]
+
+
+def parse_install(line: str) -> Install | None:
     match = INSTALL.match(line.strip())
     if not match:
         return None
-    packages = []
+    manager = next(m for m in MANAGERS if match.group(m))
+    packages: list[str] = []
+    refused: list[str] = []
     for token in match.group("rest").split():
         if token in SHELL_STOP:
             break
-        if token.startswith("-") or "$" in token or token == "\\":
+        if token.startswith("-") or token == "\\":
             continue
-        packages.append(token)
-    return bool(match.group("apt")), packages
+        (packages if is_safe_name(token, versioned=True) else refused).append(token)
+    return Install(manager, packages, refused)
 
 
-def _apt_step_command(line: str) -> str:
-    command = re.sub(r"^sudo\s+", "", line.strip())
-    if not re.search(r"(^|\s)(-y|--yes|--assume-yes)(\s|$)", command):
-        command = re.sub(r"\binstall\b", "install -y", command, count=1)
-    return command
+def refused_note(refused: list[str], origin: str) -> PlanNote:
+    return PlanNote(kind="warning", message=refused_message(refused), sources=[origin])
 
 
 CMAKE_DEFINE = re.compile(r"(?<![\w-])-D([A-Za-z_]\w*)=([^\s\"')]*)")
@@ -90,11 +99,10 @@ def process_script(
     origin: str,
     shell: str,
     cwd: str,
-    host_os: str,
     source: Source = Source.CI,
-) -> tuple[list[Step], list[Requirement]]:
-    installs: list[Step] = []
+) -> tuple[list[Step], list[Requirement], list[PlanNote]]:
     requirements: list[Requirement] = []
+    refused: list[str] = []
     kept: list[str] = []
     for raw in join_continuations(lines):
         line = raw.strip()
@@ -104,23 +112,14 @@ def process_script(
         if parsed is None:
             kept.append(line)
             continue
-        is_apt, packages = parsed
-        requirements += [Requirement(tool=p, source=source, origin=origin) for p in packages]
-        if is_apt and host_os == "linux":
-            installs.append(
-                Step(
-                    kind="install",
-                    command=_apt_step_command(line),
-                    shell="sh",
-                    cwd="/",
-                    as_root=True,
-                    source=source,
-                    origin=origin,
-                )
-            )
-    steps = installs
+        requirements += install_requirements(parsed, source, origin)
+        refused += parsed.refused
+    steps = []
     if kept:
-        steps = steps + [
-            Step(kind="build", command="\n".join(kept), shell=shell, cwd=cwd, source=source, origin=origin)
-        ]
-    return steps, requirements
+        steps = [Step(kind="build", command="\n".join(kept), shell=shell, cwd=cwd, source=source, origin=origin)]
+    notes = [refused_note(refused, origin)] if refused else []
+    return steps, requirements, notes
+
+
+def install_requirements(parsed: Install, source: Source, origin: str) -> list[Requirement]:
+    return [Requirement(tool=p, source=source, origin=origin, manager=parsed.manager) for p in parsed.packages]

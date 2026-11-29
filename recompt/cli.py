@@ -87,6 +87,10 @@ class TerminalUI:
         if self.log:
             self.log.line(line)
 
+    def log_command(self, command: str) -> None:
+        if self.log:
+            self.log.shell(command)
+
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="recompt", description="Find a project's build instructions and build it.")

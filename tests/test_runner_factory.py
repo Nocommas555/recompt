@@ -2,12 +2,13 @@ import pytest
 
 from recompt.errors import DepsMissingError
 from recompt.runners import make_runner
-from recompt.runners.container import ContainerRunner, Runtime
+from recompt.runners.container import ContainerRunner, Runtime, image_for
 from recompt.runners.host import HostRunner
 
 
-def build(host_os, host_build=False, detect=None, release=None):
+def build(host_os, host_build=False, detect=None, release=None, **kw):
     return make_runner(
+        **kw,
         host_os=host_os,
         host_build=host_build,
         workdir="/work",
@@ -30,8 +31,15 @@ def test_linux_gets_container_runner_with_host_matching_image():
 
 
 def test_linux_unknown_distro_warning_is_kept():
-    r = build("linux", release={"ID": "fedora"})
+    r = build("linux", release={"ID": "opensuse-leap"})
     assert r.warnings and "may not run" in r.warnings[0]
+
+
+def test_image_choice_given_by_the_pipeline_is_used_as_is():
+    choice = image_for({"ID": "fedora", "VERSION_ID": "41"})
+    r = build("linux", release={"ID": "pop", "UBUNTU_CODENAME": "noble"}, image=choice)
+    assert r.image == "docker.io/library/fedora:41"
+    assert r.fallback_image == "docker.io/library/fedora:latest"
 
 
 @pytest.mark.parametrize("host_os", ["macos", "windows"])

@@ -24,6 +24,19 @@ def test_output_is_streamed_line_by_line_and_exit_code_returned(tmp_path):
     assert lines == ["one", "two"]
 
 
+def test_stderr_goes_to_its_own_callback_when_given(tmp_path):
+    out, err = [], []
+    code = proc.run_process(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=30,
+        on_output=out.append,
+        on_error=err.append,
+    )
+    assert code == 0 and out == ["out"] and err == ["err"]
+
+
 def alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)

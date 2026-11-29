@@ -17,23 +17,32 @@ class ToolInfo:
     version_regex: str = r"(\d+(?:\.\d+)+)"
     installer: Installer = "package"
     pypi: str | None = None
+    dnf: list[str] = field(default_factory=list)
+    pacman: list[str] = field(default_factory=list)
+
+    def names(self, manager: str) -> list[str]:
+        return list(getattr(self, manager))
 
 
-def _tool(name, apt, brew, winget, bin_windows=None, **kw) -> ToolInfo:
-    return ToolInfo(apt=apt, brew=brew, winget=winget, bin_posix=name, bin_windows=bin_windows or name, **kw)
+def _tool(name, apt, brew, winget, bin_windows=None, dnf=None, pacman=None, **kw) -> ToolInfo:
+    return ToolInfo(apt=apt, brew=brew, winget=winget, bin_posix=name, bin_windows=bin_windows or name,
+                    dnf=apt if dnf is None else dnf, pacman=apt if pacman is None else pacman, **kw)
 
 
 TOOLCHAINS: dict[str, ToolInfo] = {
-    "node": _tool("node", ["nodejs", "npm"], "node", "OpenJS.NodeJS.LTS", version_regex=r"v?(\d+(?:\.\d+)+)"),
-    "python": _tool("python3", ["python3", "python3-venv", "python3-pip"], "python", "Python.Python.3.12", "python"),
+    "node": _tool("node", ["nodejs", "npm"], "node", "OpenJS.NodeJS.LTS", version_regex=r"v?(\d+(?:\.\d+)+)",
+                  dnf=["nodejs", "nodejs-npm"]),
+    "python": _tool("python3", ["python3", "python3-venv", "python3-pip"], "python", "Python.Python.3.12", "python",
+                    dnf=["python3", "python3-pip"], pacman=["python", "python-pip"]),
     "cmake": _tool("cmake", ["cmake"], "cmake", "Kitware.CMake", pypi="cmake"),
     "meson": _tool("meson", ["meson"], "meson", "mesonbuild.meson", pypi="meson"),
-    "ninja": _tool("ninja", ["ninja-build"], "ninja", "Ninja-build.Ninja", pypi="ninja"),
+    "ninja": _tool("ninja", ["ninja-build"], "ninja", "Ninja-build.Ninja", pypi="ninja", pacman=["ninja"]),
     "make": _tool("make", ["make"], "make", "ezwinports.make"),
     "c-compiler": _tool(
-        "cc", ["build-essential"], None, "Microsoft.VisualStudio.2022.BuildTools", "cl", version_cmd=["--version"]
+        "cc", ["build-essential"], None, "Microsoft.VisualStudio.2022.BuildTools", "cl", version_cmd=["--version"],
+        dnf=["gcc", "gcc-c++", "make"], pacman=["base-devel"],
     ),
-    "pkg-config": _tool("pkg-config", ["pkg-config"], "pkgconf", None),
+    "pkg-config": _tool("pkg-config", ["pkg-config"], "pkgconf", None, dnf=["pkgconf-pkg-config"], pacman=["pkgconf"]),
     "autoconf": _tool("autoconf", ["autoconf"], "autoconf", None),
     "automake": _tool("automake", ["automake"], "automake", None),
     "git": _tool("git", ["git"], "git", "Git.Git"),

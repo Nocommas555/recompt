@@ -275,21 +275,30 @@ infrastructure with fakes. Only `cli` prompts or exits.
      `check_name(pkg)`, `owner_of(path)`. The `index_update`, `search_*` and `owner_of`
      rows were run in real containers on 2026-11-26 (Ubuntu noble,
      Fedora latest, Arch latest) and found `libudev.pc`, `libudev.h`
-     and `lrelease`; the apt `base_setup` and `install` rows are in use
-     today; the dnf and pacman `base_setup` and `install` rows are not
-     yet run. `pacman -F` prints `repo/pkg version` then the path for a
-     package that is not installed, and `<path> is owned by repo/pkg
-     version` for one that is; the adapter parses both.
+     and `lrelease`. `pacman -F -x` prints `<path> is owned by repo/pkg
+     version` (recorded 2026-11-26 for installed and not installed
+     packages); a plain `pacman -F <name>` prints `repo/pkg version`
+     then indented paths; the adapter parses both.
 
      | Template | apt | dnf | pacman |
      |---|---|---|---|
      | base_setup | `apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl build-essential` | `dnf -y --setopt=install_weak_deps=False install ca-certificates git curl gcc gcc-c++ make` | `pacman -Syu --noconfirm --needed base-devel git curl` (Arch supports no partial upgrades, so this is a full upgrade of the image each run; accepted cost) |
      | install | `apt-get install -y --no-install-recommends <pkgs>` | `dnf -y --setopt=install_weak_deps=False install <pkgs>` | `pacman -S --noconfirm --needed <pkgs>` |
-     | index_update (root) | `apt-get install -y apt-file && apt-file update` | `dnf -q makecache` | `pacman -Fy` |
-     | search_files | one `apt-file -a <arch> search -x -f <pattern file>` for all needs (about 15 s) | `dnf -q --arch <arch> --arch noarch provides '<path glob>'` per need | `pacman -F -x '<regex>'` per need |
-     | search_capability | none | `dnf -q repoquery --arch <arch> --arch noarch --whatprovides 'pkgconfig(<m>)'` or `'cmake(<Name>)'` | none |
-     | check_name | `apt-cache show <pkg>` | `dnf -q info <pkg>` | `pacman -Si <pkg>` |
-     | owner_of | `dpkg -S <path>` | `rpm -qf <path>` | `pacman -Qo <path>` |
+     | index_update (root) | `apt-get install -y apt-file && apt-file update` | `dnf -q --setopt=optional_metadata_types=filelists makecache` | `pacman -Fy --noconfirm` |
+     | search_files | one `apt-file -a <arch> search -x -f <pattern file>` for all needs (about 15 s) | `dnf -q --setopt=optional_metadata_types=filelists repoquery --arch <arch>,noarch --queryformat '%{name}\n' --file '<glob>,<glob>'` per need | `pacman -F -x '^<regex>'` per need |
+     | search_capability | none | same `repoquery` with `--whatprovides 'pkgconfig(<m>)'` or `'cmake(<Name>)'` | none |
+     | check_name | `apt-cache show <pkg>` | `dnf -q info <pkg>` | `pacman -Si <pkg>` (needs the sync database from base setup) |
+     | owner_of | `dpkg-query -S <path>` | `rpm -qf --queryformat '%{NAME}\n' <path>` | `pacman -Qoq <path>` |
+
+     dnf rows checked against dnf5 5.4.6 (Fedora 45) on 2026-11-26: dnf5
+     refuses `--arch` before `provides`; `repoquery` takes one `--file`
+     value (a second path is read as a package filter) and one
+     comma-joined `--arch` value; file lists are not downloaded unless
+     `optional_metadata_types=filelists` is set; a search with no match
+     exits 0 with empty output (apt-file and pacman exit 1). Paths in
+     queries must include Debian's multiarch folders (`usr/lib/*/...`).
+     All rows, including the dnf and pacman `base_setup` and `install`
+     rows, ran in real containers on 2026-11-26.
 
      `<pkgs>` are always joined with `shlex.join` after the safe-name
      check (Security Considerations).
@@ -455,8 +464,12 @@ infrastructure with fakes. Only `cli` prompts or exits.
        `UBUNTU_CODENAME`; a derivative that sets `DEBIAN_CODENAME`
        matches the Debian row first; `debian` without a codename (Kali,
        Devuan as shipped) -> the last row; `fedora` (Nobara) -> Fedora by `VERSION_ID`
-       when that image exists. The last row warns that the program may
-       not run on the host.
+       when that image exists. Enterprise Linux (`ID` is `rhel`,
+       `centos`, `rocky`, `almalinux` or `ol`) also lists `fedora` in
+       `ID_LIKE` but has no Fedora image of its version, so it takes the
+       last row, as the PRD's Non-Goals say; Nobara's `ID_LIKE` also
+       contains `rhel`, so the check is on `ID`. The last row warns that
+       the program may not run on the host.
      - The pipeline picks image, distribution and manager once, at the
        start of the run (`runners.image_for(os-release)`), and passes
        them to detection (`DetectContext`), the dependency proposal,
@@ -1040,7 +1053,8 @@ cli ──> pipeline.run(input, options)
 - Package names from every source (CI, Dockerfile, README via the LLM,
   resolver output) must match `^[A-Za-z0-9][A-Za-z0-9+._:-]*$` (plus
   an optional `=<version>` / `>=<version>` suffix for pip-style names
-  where the manager supports it). Others are refused and listed in the
+  where the manager supports it: pip takes `>=`, apt takes `=`, and
+  dnf and pacman take no suffix in recompt). Others are refused and listed in the
   review as "refused: unsafe name". Every install command is built
   with `shlex.join`, never by joining strings, because install steps
   run as root (`shell="sh"`). Today `apt.py` joins names unquoted and

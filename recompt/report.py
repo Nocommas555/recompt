@@ -65,5 +65,8 @@ class RunLog:
     def line(self, text: str) -> None:
         self._write(text)
 
+    def shell(self, command: str) -> None:
+        self._write(f"$ {command}")
+
     def close(self) -> None:
         self._file.close()

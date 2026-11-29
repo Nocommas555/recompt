@@ -16,6 +16,8 @@ from recompt.runners.base import OutputCallback, OutputTail
 
 LATEST_IMAGE = "docker.io/library/ubuntu:latest"
 MOUNT = "/src"
+CAPTURE_TIMEOUT = 120
+INDEX_TIMEOUT = 600
 OPT = "/opt/recompt"
 FIX_PERMISSIONS = f"chmod -R a+rwX {OPT}"
 STEP_ENV = {
@@ -28,10 +30,14 @@ STEP_ENV = {
     "DEBIAN_FRONTEND": "noninteractive",
     "PATH": f"{OPT}/tools/bin:{OPT}/cargo/bin:{OPT}/go/bin:{OPT}/gopath/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 }
-BASE_SETUP = (
-    "apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl build-essential && "
-    f"mkdir -p {OPT}/home && git config --system safe.directory '*' && {FIX_PERMISSIONS}"
-)
+APT_BASE = "apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl build-essential"
+
+
+def base_setup_script(packages: str = APT_BASE) -> str:
+    return f"{packages} && mkdir -p {OPT}/home && git config --system safe.directory '*' && {FIX_PERMISSIONS}"
+
+
+BASE_SETUP = base_setup_script()
 
 
 @dataclass(frozen=True)
@@ -76,15 +82,43 @@ def read_os_release(path: Path = Path("/etc/os-release")) -> dict[str, str]:
     return parse_os_release(path.read_text()) if path.exists() else {}
 
 
-def image_for(release: dict[str, str]) -> tuple[str, str | None]:
+LIBRARY = "docker.io/library/"
+
+
+@dataclass(frozen=True)
+class ImageChoice:
+    image: str
+    distro: str
+    manager: str
+    matches_host: bool
+    fallback_image: str | None = None
+    warning: str | None = None
+
+
+ENTERPRISE_LINUX = ("rhel", "centos", "rocky", "almalinux", "ol")
+
+
+def _same_family(name: str, tag: str, manager: str) -> ImageChoice:
+    return ImageChoice(f"{LIBRARY}{name}:{tag}", f"{name} {tag}", manager, True, f"{LIBRARY}{name}:latest")
+
+
+def image_for(release: dict[str, str]) -> ImageChoice:
+    ids = [release.get("ID", ""), *release.get("ID_LIKE", "").split()]
+    version = release.get("VERSION_ID")
     if release.get("UBUNTU_CODENAME"):
-        return f"docker.io/library/ubuntu:{release['UBUNTU_CODENAME']}", None
+        return _same_family("ubuntu", release["UBUNTU_CODENAME"], "apt")
     if release.get("DEBIAN_CODENAME"):
-        return f"docker.io/library/debian:{release['DEBIAN_CODENAME']}", None
-    if release.get("ID") in ("ubuntu", "debian") and release.get("VERSION_ID"):
-        return f"docker.io/library/{release['ID']}:{release['VERSION_ID']}", None
+        return _same_family("debian", release["DEBIAN_CODENAME"], "apt")
+    if ids[0] in ("ubuntu", "debian") and version:
+        return _same_family(ids[0], version, "apt")
+    if "fedora" in ids and version and ids[0] not in ENTERPRISE_LINUX:
+        return _same_family("fedora", version, "dnf")
+    if "arch" in ids:
+        notice = "Arch has no releases, so the archlinux:latest build image can be newer than this machine"
+        return ImageChoice(f"{LIBRARY}archlinux:latest", "arch", "pacman", True, None, notice)
     name = release.get("PRETTY_NAME") or release.get("ID") or "this distribution"
-    return LATEST_IMAGE, f"No matching image for {name}; building on Ubuntu LTS, the program may not run on the host"
+    warning = f"No matching image for {name}; building on Ubuntu LTS, the program may not run on the host"
+    return ImageChoice(LATEST_IMAGE, "ubuntu latest", "apt", False, None, warning)
 
 
 def user_has_subids(
@@ -153,10 +187,16 @@ class ContainerRunner:
         gid: int,
         run_cmd: RunCmd = run_cmd,
         run_process=proc.run_process,
+        fallback_image: str | None = None,
+        base_setup: str = BASE_SETUP,
+        log_command: Callable[[str], None] | None = None,
     ):
+        self.base_setup = base_setup
+        self.log_command = log_command
         self.workdir = str(workdir)
         self.runtime = runtime
         self.image = image
+        self.fallback_image = fallback_image
         self.timeout = timeout
         self.on_output = on_output
         self.name = f"recompt-{run_id}"
@@ -177,19 +217,32 @@ class ContainerRunner:
         return [self.rt, "run", "-d", "--rm", "--init", "--name", self.name, "--label", "recompt=1",
                 *self._security(), *self.users.start, image, "sleep", "infinity"]
 
+    def _pull(self, image: str) -> CmdResult:
+        present = self.run_cmd([self.rt, "image", "inspect", image])
+        if present.returncode == 0:
+            return present
+        self.on_output(f"$ {self.rt} pull {image}")
+        return self.run_cmd([self.rt, "pull", image])
+
+    def _ensure_image(self) -> None:
+        pulled = self._pull(self.image)
+        if pulled.returncode == 0:
+            return
+        if self.fallback_image and self.fallback_image != self.image:
+            failed, self.image = self.image, self.fallback_image
+            pulled = self._pull(self.image)
+            if pulled.returncode == 0:
+                self.warnings.append(f"Could not pull {failed}; using {self.image} instead")
+                return
+        raise DepsMissingError(f"Cannot pull the build image {self.image}: {pulled.stderr.strip()}")
+
     def start(self) -> None:
+        self._ensure_image()
         result = self.run_cmd(self._start_args(self.image))
-        if result.returncode != 0 and self.image != LATEST_IMAGE:
-            self.warnings.append(
-                f"Could not start {self.image} ({result.stderr.strip()}); using {LATEST_IMAGE}, "
-                "the program may not run on the host"
-            )
-            self.image = LATEST_IMAGE
-            result = self.run_cmd(self._start_args(self.image))
         if result.returncode != 0:
             raise BuildFailedError(f"Cannot start the build container: {result.stderr.strip()}")
-        self.on_output(f"$ {BASE_SETUP}")
-        code = self._exec(self.users.root, "/", ["sh", "-c", BASE_SETUP], OutputTail(self.on_output))
+        self.on_output(f"$ {self.base_setup}")
+        code = self._exec(self.users.root, "/", ["sh", "-c", self.base_setup], OutputTail(self.on_output))
         if code != 0:
             raise BuildFailedError("Preparing the build container failed")
 
@@ -221,8 +274,36 @@ class ContainerRunner:
         code = self._exec(user, workdir, self._command(step), tail)
         return StepResult(step=step, exit_code=code, output_tail=tail.text(), duration_s=time.monotonic() - started)
 
-    def capture(self, command: list[str]) -> CmdResult:
-        return self.run_cmd([self.rt, "exec", *self.users.build, *_env_flags(), "-w", MOUNT, self.name, *command])
+    def capture(
+        self,
+        command: list[str],
+        *,
+        root: bool = False,
+        timeout: float = CAPTURE_TIMEOUT,
+        stream: bool = False,
+        notice: str | None = None,
+    ) -> CmdResult:
+        user, workdir = (self.users.root, "/") if root else (self.users.build, MOUNT)
+        argv = [self.rt, "exec", *user, *_env_flags(), "-w", workdir, self.name, *command]
+        if self.log_command:
+            self.log_command(shlex.join(command))
+        if notice:
+            self.on_output(notice)
+        out: list[str] = []
+        err: list[str] = []
+
+        def on_out(line: str) -> None:
+            out.append(line)
+            if stream:
+                self.on_output(line)
+
+        try:
+            code = self.run_process(argv, cwd=self.workdir, env=dict(os.environ), timeout=timeout,
+                                    on_output=on_out, on_error=err.append, host_os="linux")
+        except (StepTimeoutError, CancelledError):
+            self.kill()
+            raise
+        return CmdResult(code, "".join(f"{line}\n" for line in out), "".join(f"{line}\n" for line in err))
 
     def kill(self) -> None:
         self.run_cmd([self.rt, "rm", "-f", self.name])

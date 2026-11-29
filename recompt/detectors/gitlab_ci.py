@@ -36,12 +36,11 @@ def detect(copy: WorkingCopy, ctx: DetectContext) -> list[Finding]:
 
     before = job["before_script"] if "before_script" in job else data.get("before_script")
     lines = _as_list(before) + _as_list(job["script"])
-    steps, requirements = process_script(
+    steps, requirements, notes = process_script(
         lines,
         origin=f"{ORIGIN}:{name}",
         shell="sh",
         cwd=".",
-        host_os=ctx.host_os,
     )
     script = "\n".join(lines)
     generator, build_dir = cmake_configure(script)
@@ -50,6 +49,7 @@ def detect(copy: WorkingCopy, ctx: DetectContext) -> list[Finding]:
             detector="gitlab_ci",
             requirements=requirements,
             steps=steps,
+            notes=notes,
             cmake_options=cmake_options(script),
             cmake_generator=generator,
             cmake_build_dir=build_dir,

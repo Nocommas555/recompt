@@ -54,8 +54,10 @@ def test_log_has_every_command_and_no_credentials(tmp_path):
     log.command(st("build", ["git", "clone", "https://user:secret@example.org/r.git"]))
     log.command(st("build", "make all"))
     log.line("fetching https://bob:pw@example.org/x")
+    log.shell("apt-file -a amd64 search -x -f /tmp/recompt-patterns")
     log.close()
     text = path.read_text()
     assert "$ git clone https://example.org/r.git" in text
     assert "$ make all" in text
+    assert "$ apt-file -a amd64 search -x -f /tmp/recompt-patterns" in text
     assert "secret" not in text and "pw@" not in text
