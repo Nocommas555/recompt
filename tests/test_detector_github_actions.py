@@ -198,7 +198,7 @@ def test_apt_lines_become_tagged_requirements_and_no_install_step(tmp_path):
     jobs = {
         "b": {
             "runs-on": "ubuntu-latest",
-            "steps": [{"run": "sudo apt-get update\nsudo apt-get install -y libssl-dev pkg-config\nmake"}],
+            "steps": [{"run": "sudo apt-get update\nsudo apt-get -qq update\nsudo apt-get install -y libssl-dev pkg-config\nmake"}],
         }
     }
     [f] = detect(project(tmp_path, jobs), ctx())
@@ -214,6 +214,10 @@ def test_apt_lines_become_tagged_requirements_and_no_install_step(tmp_path):
         ("ubuntu-latest", "linux", "yum install -y gcc-c++", {"gcc-c++"}, "dnf"),
         ("ubuntu-latest", "linux", "sudo pacman -Syu --noconfirm qt6-base", {"qt6-base"}, "pacman"),
         ("ubuntu-latest", "linux", "pacman -S --needed sdl2", {"sdl2"}, "pacman"),
+        ("ubuntu-latest", "linux", "sudo dnf -y install SDL2-devel", {"SDL2-devel"}, "dnf"),
+        ("ubuntu-latest", "linux", "yum -q -y install zlib-devel", {"zlib-devel"}, "dnf"),
+        ("ubuntu-latest", "linux", "sudo apt-get -y install libx11-dev", {"libx11-dev"}, "apt"),
+        ("ubuntu-latest", "linux", "apt-get -qq -y install libudev-dev", {"libudev-dev"}, "apt"),
         ("ubuntu-latest", "linux", "apk add --no-cache musl-dev", {"musl-dev"}, "apk"),
         ("macos-latest", "macos", "brew install cmake ninja", {"cmake", "ninja"}, "brew"),
         ("windows-latest", "windows", "choco install nasm -y", {"nasm"}, "choco"),
@@ -226,6 +230,13 @@ def test_install_lines_are_tagged_with_their_manager(tmp_path, runs_on, host, li
     assert {(r.tool, r.manager) for r in f.requirements} >= {(p, manager) for p in packages}
     assert not any(s.kind == "install" for s in f.steps)
     assert run_lines(f) == ["make"]
+
+
+@pytest.mark.parametrize("line", ["pacman -Ss qt6", "pacman -Si sdl2", "pacman -Sw sdl2", "pacman -Sc"])
+def test_pacman_query_and_cache_commands_are_not_installs(tmp_path, line):
+    jobs = {"b": {"runs-on": "ubuntu-latest", "steps": [{"run": line}, {"run": "make"}]}}
+    [f] = detect(project(tmp_path, jobs), ctx())
+    assert not any(r.manager == "pacman" for r in f.requirements)
 
 
 def test_install_line_with_ci_expression_is_skipped_with_its_step(tmp_path):

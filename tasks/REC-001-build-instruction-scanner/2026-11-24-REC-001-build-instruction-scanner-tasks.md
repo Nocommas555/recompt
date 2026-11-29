@@ -750,6 +750,12 @@
     → a CI step containing `${{ … }}` is skipped whole, so an expression
       never becomes a package name (review finding 6 does not occur
       through the detector) (2026-11-29)
+    → review fixes: options before the subcommand are read
+      (`dnf -y install`, `apt-get -qq -y install`, `apt-get -qq update`);
+      only install forms of `pacman -S` count (`-Ss`, `-Si`, `-Sw` do
+      not); a manager-tagged copy of a tool the build file already
+      requires is dropped, so `cmake` is not installed twice; 455 passed
+      (2026-11-29)
   - [X] 11.8 Write tests, then extract system needs in `cfamily`:
     `pkg_check_modules` / `pkg_search_module`, Meson `dependency()`
     (built-in names skipped), `find_package` with the project's own Find
@@ -775,6 +781,12 @@
       `set(YUZU_QT_COMPONENTS … Charts …)` and `${YUZU_QT_COMPONENTS}`, so
       `Qt6Charts` is unresolved here; the CMake probe added to 11.13
       (design 6b) reads it from CMake itself (2026-11-29)
+    → review fixes: `else()` after a branch that selects this platform
+      (`NOT WIN32`, `UNIX`) is demoted; test demotion matches `TEST`,
+      `TESTS`, `TESTING` as a whole name part, not `LATEST`; `#[[ ]]`
+      bracket comments and parentheses inside quoted strings are
+      ignored; `add_subdirectory` folders outside the project are not
+      read; 455 passed (2026-11-29)
   - [ ] 11.9 Write tests, then add `pkgmgr/resolve.py`, injected into the
     pipeline as `resolve_needs` (`Pipeline.resolve` already means the
     source resolver): query order
@@ -844,11 +856,20 @@
       recorded 63 expanded calls, then a bundled SDL3's
       `message(FATAL_ERROR)` on missing X11 stopped configure before Qt6,
       so one probe pass is not enough (2026-11-29)
-  - [ ] 11.14 Write tests, then make the host library check per manager:
+  - [X] 11.14 Write tests, then make the host library check per manager:
     `ldconfig -p` in the container for the library's path, `owner_of`
     by manager, the install line in the host's own manager only when the
     family matches, library names only after the Ubuntu fallback
     (`hostlibs.py`, `pipeline.py`) [verify: auto-test]
+    → `hostlibs.check` takes the image's `LinuxAdapter`; owner lookup
+      retries under `/usr` for merged-`/usr` systems; adapters carry
+      `host_install`; a check stopped by a timeout or Ctrl-C is a
+      warning and the build stays `ok`; 455 passed (2026-11-29)
+    → live: `ls` copied into the working copy in ubuntu:noble,
+      fedora:latest and archlinux:latest gives `libc.so.6` owned by
+      `libc6` / `glibc` / `glibc`; the first apt run failed because
+      dpkg records `/usr/lib/…` while ldconfig reports `/lib/…`, fixed
+      by the `/usr` retry [live] (2026-11-29)
   - [ ] 11.15 Run the regressions on this machine (Pop!_OS, apt), each
     with `--yes --timeout 7200`, after 11.17 and 11.18 are done
     [verify: manual-run-claude]

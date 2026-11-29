@@ -61,6 +61,7 @@ class LinuxAdapter:
     parse_owner: Callable[[str], str | None]
     index_note: str = ""
     version_ops: tuple[str, ...] = ()
+    host_install: str = ""
 
     def accepts(self, name: str) -> bool:
         operator = version_operator(name)

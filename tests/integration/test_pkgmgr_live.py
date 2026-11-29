@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 
+from recompt import hostlibs
 from recompt.pkgmgr.linux import PathQuery
 from recompt.pkgmgr.linux_adapters import ADAPTERS
 from recompt.runners import make_runner
@@ -68,3 +69,21 @@ def test_adapter_commands_work_in_the_real_image(tmp_path, manager, image):
     finally:
         runner.stop()
     print(f"{manager}: {time.monotonic() - started:.0f} s, index {size}, header from {package}, found {found}")
+
+
+LIBC_OWNER = {"apt": "libc6", "dnf": "glibc", "pacman": "glibc"}
+
+
+@pytest.mark.parametrize("manager, image", IMAGES, ids=[m for m, _ in IMAGES])
+def test_host_library_owners_are_found_in_the_real_image(tmp_path, manager, image):
+    adapter = ADAPTERS[manager]
+    runner = start_runner(tmp_path, manager, image)
+    try:
+        assert runner.capture(["cp", "/usr/bin/ls", "/src/ls"]).returncode == 0
+        missing, warnings = hostlibs.check([str(tmp_path / "ls")], tmp_path, runner.capture, set(), adapter)
+    finally:
+        runner.stop()
+    assert warnings == []
+    owners = {lib.name: lib.package for lib in missing}
+    assert owners.get("libc.so.6") == LIBC_OWNER[manager], owners
+    print(f"{manager}: {owners}")

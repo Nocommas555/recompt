@@ -139,8 +139,10 @@ def opts(**kw):
 def make_with_host_check(ui, missing, **kw):
     checked = []
 
-    def host_check(programs, workdir, capture, libraries):
-        checked.append((programs, workdir, capture, libraries))
+    def host_check(programs, workdir, capture, libraries, adapter):
+        checked.append((programs, workdir, capture, libraries, adapter))
+        if isinstance(missing, Exception):
+            raise missing
         return missing, []
 
     p, runner, made = make(ui, **kw)
@@ -339,9 +341,9 @@ def test_claude_backend_gets_notice_before_sending():
     assert ui.notices and "Claude" in ui.notices[0]
 
 
-def test_container_build_checks_host_libraries_before_stop_and_warns_with_apt_command():
+def test_container_build_checks_host_libraries_before_stop_and_warns_with_the_image_manager():
     ui = FakeUI()
-    missing = [HostLibrary(name="libQt6Charts.so.6", package="libqt6charts6"),
+    missing = [HostLibrary(name="libQt6Charts.so.6", package="qt6-qtcharts"),
                HostLibrary(name="libgone.so.2", package=None)]
     p, runner, checked = make_with_host_check(ui, missing)
     stopped_before_check = []
@@ -349,10 +351,32 @@ def test_container_build_checks_host_libraries_before_stop_and_warns_with_apt_co
     result = p.run(opts())
     assert checked[0][0] == ["/w/target/release/tool"] and checked[0][1] == "/w"
     assert checked[0][2] is runner.capture and checked[0][3] == {"libc.so.6"}
+    assert checked[0][4].name == "dnf"
     assert stopped_before_check == [False]
     assert result.status == "ok" and result.missing_host_libraries == missing
     warning = next(w for w in ui.warnings if "libQt6Charts.so.6" in w)
-    assert "sudo apt install libqt6charts6" in warning and "libgone.so.2" in warning
+    assert "sudo dnf install qt6-qtcharts" in warning and "No dnf package" in warning and "libgone.so.2" in warning
+    assert "apt" not in warning
+
+
+def test_host_library_advice_lists_names_only_after_the_ubuntu_fallback():
+    ui = FakeUI()
+    p, _, _ = make_with_host_check(ui, [HostLibrary(name="libx.so.1", package="libx1"),
+                                        HostLibrary(name="libgone.so.2", package=None)],
+                                   choice=image_for({"ID": "opensuse-tumbleweed"}))
+    p.run(opts())
+    warning = next(w for w in ui.warnings if "libx.so.1" in w)
+    assert "libgone.so.2" in warning and "own package manager" in warning
+    assert "sudo" not in warning and "libx1" not in warning
+
+
+@pytest.mark.parametrize("error", [StepTimeoutError("too slow"), CancelledError("stopped")])
+def test_host_library_check_that_is_stopped_leaves_the_build_ok_with_a_warning(error):
+    ui = FakeUI()
+    p, _, _ = make_with_host_check(ui, error)
+    result = p.run(opts())
+    assert result.status == "ok" and result.program_path == "/w/target/release/tool"
+    assert any("host library check" in w for w in ui.warnings)
 
 
 def test_host_library_check_skipped_for_host_build_and_interpreted_projects():

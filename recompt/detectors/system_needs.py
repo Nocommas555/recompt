@@ -7,6 +7,9 @@ from recompt.models import NeedKind, PlanNote, SystemNeed
 VENDORED = {"externals", "external", "extern", "third_party", "thirdparty", "vendor", "3rdparty"}
 MODULE_DIRS = ("cmake", "CMake")
 OTHER_PLATFORMS = {"WIN32", "APPLE", "MSVC", "ANDROID", "IOS", "EMSCRIPTEN"}
+PLATFORM_WORDS = OTHER_PLATFORMS | {"UNIX", "LINUX"}
+TEST_WORD = re.compile(r"(?:^|_)TEST(?:S|ING)?(?:_|$)")
+BRACKET_COMMENT = re.compile(r"#\[(=*)\[.*?\]\1\]", re.S)
 TOOL_MODULES = {
     "threads", "pkgconfig", "openmp", "git", "python", "python3", "pythoninterp", "doxygen", "perl", "gettext",
 }
@@ -49,6 +52,7 @@ class Context:
 
 
 def _strip_comments(text: str) -> str:
+    text = BRACKET_COMMENT.sub(" ", text)
     lines = []
     for line in text.splitlines():
         quoted = False
@@ -67,9 +71,13 @@ def _raw_calls(text: str) -> list[tuple[str, str]]:
     calls = []
     pos = 0
     while match := COMMAND.search(text, pos):
-        depth, end = 1, match.end()
+        depth, end, quoted = 1, match.end(), False
         while end < len(text) and depth:
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            char = text[end]
+            if char == '"' and text[end - 1] != "\\":
+                quoted = not quoted
+            elif not quoted:
+                depth += {"(": 1, ")": -1}.get(char, 0)
             end += 1
         calls.append((match.group(1).lower(), text[match.end():end - 1]))
         pos = end
@@ -79,24 +87,43 @@ def _raw_calls(text: str) -> list[tuple[str, str]]:
 def _demotes(condition: list[str]) -> bool:
     for i, word in enumerate(condition):
         negated = i > 0 and condition[i - 1].upper() == "NOT"
-        if not negated and (word.upper() in OTHER_PLATFORMS or "TEST" in word.upper()):
+        if not negated and (word.upper() in OTHER_PLATFORMS or TEST_WORD.search(word.upper())):
             return True
     return False
 
 
+def _selects_this_platform(condition: list[str]) -> bool:
+    words = [w.upper() for w in condition]
+    return (
+        bool(words)
+        and all(w in PLATFORM_WORDS or w in ("NOT", "AND") for w in words)
+        and any(w in PLATFORM_WORDS for w in words)
+        and not _demotes(condition)
+    )
+
+
+@dataclass
+class Branch:
+    demoted: bool
+    platform_taken: bool
+
+
 def cmake_calls(text: str, *, in_if: bool = False, demoted: bool = False) -> list[Call]:
-    stack: list[bool] = []
+    stack: list[Branch] = []
     calls = []
     for name, body in _raw_calls(text):
         args = [a.strip('"') for a in body.split()]
         if name == "if":
-            stack.append(_demotes(args))
-        elif name in ("elseif", "else") and stack:
-            stack[-1] = _demotes(args)
+            stack.append(Branch(_demotes(args), _selects_this_platform(args)))
+        elif name == "elseif" and stack:
+            taken = stack[-1].platform_taken
+            stack[-1] = Branch(taken or _demotes(args), taken or _selects_this_platform(args))
+        elif name == "else" and stack:
+            stack[-1] = Branch(stack[-1].platform_taken, stack[-1].platform_taken)
         elif name == "endif" and stack:
             stack.pop()
         else:
-            calls.append(Call(name, args, in_if or bool(stack), demoted or any(stack)))
+            calls.append(Call(name, args, in_if or bool(stack), demoted or any(b.demoted for b in stack)))
     return calls
 
 
@@ -176,9 +203,10 @@ def _find_package(ctx: Context, call: Call, origin: str) -> None:
 
 
 def _readable(ctx: Context, folder: Path) -> bool:
-    if not folder.is_dir() or folder.resolve() in ctx.skipped:
+    resolved, base = folder.resolve(), ctx.base.resolve()
+    if not folder.is_dir() or resolved in ctx.skipped or not resolved.is_relative_to(base):
         return False
-    parts = folder.relative_to(ctx.base).parts
+    parts = resolved.relative_to(base).parts
     return not any(p.lower() in VENDORED for p in parts)
 
 

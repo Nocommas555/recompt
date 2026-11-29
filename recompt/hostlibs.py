@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from recompt.models import HostLibrary
+from recompt.pkgmgr.linux import LinuxAdapter
 
 MOUNT = "/src"
 NOT_FOUND_CODES = (126, 127)
@@ -37,21 +38,37 @@ def _host_folder(folder: str, origin: str, workdir: Path) -> Path | None:
     return None
 
 
-def _owner(name: str, capture: Capture) -> str | None:
-    found = capture(["dpkg", "-S", f"*/{name}"])
-    if found.returncode != 0:
-        return None
-    for line in found.stdout.splitlines():
-        if ": " in line and not line.startswith("diversion"):
-            return line.rsplit(": ", 1)[0].split(", ")[0].split(":")[0]
-    return None
+def parse_ldconfig_paths(text: str) -> dict[str, str]:
+    paths: dict[str, str] = {}
+    for line in text.splitlines():
+        name, arrow, path = line.strip().partition(" => ")
+        if arrow and line.startswith(("\t", " ")):
+            paths.setdefault(name.split()[0], path.strip())
+    return paths
+
+
+def _owners(names: list[str], capture: Capture, adapter: LinuxAdapter) -> dict[str, str | None]:
+    listing = capture(["ldconfig", "-p"])
+    paths = parse_ldconfig_paths(listing.stdout) if listing.returncode == 0 else {}
+    owners: dict[str, str | None] = {}
+    for name in names:
+        owners[name] = None
+        if name not in paths:
+            continue
+        path = paths[name]
+        for candidate in (path, "/usr" + path) if not path.startswith("/usr/") else (path,):
+            found = capture(adapter.owner_of(candidate))
+            owners[name] = adapter.parse_owner(found.stdout) if found.returncode == 0 else None
+            if owners[name]:
+                break
+    return owners
 
 
 def check(
-    programs: list[str], workdir: Path | str, capture: Capture, host_libraries: set[str]
+    programs: list[str], workdir: Path | str, capture: Capture, host_libraries: set[str], adapter: LinuxAdapter
 ) -> tuple[list[HostLibrary], list[str]]:
     workdir = Path(workdir)
-    missing: dict[str, HostLibrary] = {}
+    missing: list[str] = []
     for program in programs:
         inside = posixpath.join(MOUNT, Path(program).relative_to(workdir).as_posix())
         dynamic = capture(["readelf", "-d", inside])
@@ -67,5 +84,8 @@ def check(
         for name in NEEDED.findall(dynamic.stdout):
             if name in host_libraries or name in missing or any((f / name).exists() for f in folders):
                 continue
-            missing[name] = HostLibrary(name=name, package=_owner(name, capture))
-    return list(missing.values()), []
+            missing.append(name)
+    if not missing:
+        return [], []
+    owners = _owners(missing, capture, adapter)
+    return [HostLibrary(name=name, package=owners[name]) for name in missing], []

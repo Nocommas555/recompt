@@ -1,6 +1,7 @@
 from detector_helpers import ctx, make_project
 
 from recompt.detectors.cfamily import detect
+from recompt.detectors.system_needs import extract
 
 FIND_LIBUDEV = """\
 # Find the udev library, modelled on Dolphin's FindLIBUDEV.cmake
@@ -102,6 +103,57 @@ def test_other_platform_and_test_blocks_demote_to_optional(tmp_path):
     assert found[("pkgconfig", "x11")].required and found[("pkgconfig", "libudev")].required
     assert all(found[k].in_if for k in [("pkgconfig", "x11"), ("pkgconfig", "libudev")])
     assert not found[("pkgconfig", "libevdev")].in_if
+
+
+def test_else_of_negated_platform_block_is_demoted(tmp_path):
+    cmake = (
+        "if(NOT WIN32)\n  pkg_check_modules(X11 REQUIRED x11)\n"
+        "else()\n  find_package(WinThing REQUIRED)\nendif()\n"
+        "if(WIN32)\n  find_package(WinOnly REQUIRED)\n"
+        "else()\n  pkg_check_modules(UDEV REQUIRED libudev)\nendif()\n"
+    )
+    found, _ = needs({"CMakeLists.txt": cmake}, tmp_path)
+    assert found[("pkgconfig", "x11")].required
+    assert not found[("cmake-config", "WinThing")].required
+    assert not found[("cmake-config", "WinOnly")].required
+    assert found[("pkgconfig", "libudev")].required
+
+
+def test_words_that_only_contain_test_do_not_demote(tmp_path):
+    cmake = (
+        "if(USE_LATEST_API)\n  pkg_check_modules(A REQUIRED liba)\nendif()\n"
+        "if(ENABLE_ATTESTATION)\n  pkg_check_modules(B REQUIRED libb)\nendif()\n"
+        "if(BUILD_TESTS)\n  pkg_check_modules(C REQUIRED libc)\nendif()\n"
+        "if(MYLIB_ENABLE_TESTS)\n  pkg_check_modules(D REQUIRED libd)\nendif()\n"
+        "if(TEST)\n  pkg_check_modules(E REQUIRED libe)\nendif()\n"
+    )
+    found, _ = needs({"CMakeLists.txt": cmake}, tmp_path)
+    assert found[("pkgconfig", "liba")].required and found[("pkgconfig", "libb")].required
+    assert not any(found[("pkgconfig", n)].required for n in ("libc", "libd", "libe"))
+
+
+def test_bracket_comments_are_ignored(tmp_path):
+    cmake = (
+        "#[[\nfind_package(OldLib REQUIRED)\nmessage(\"unbalanced (\")\n]]\n"
+        "#[=[ find_package(Other REQUIRED) ]=]\n"
+        "pkg_check_modules(A REQUIRED liba)\n"
+    )
+    found, _ = needs({"CMakeLists.txt": cmake}, tmp_path)
+    assert set(found) == {("pkgconfig", "liba")}
+
+
+def test_subdirectories_outside_the_project_are_not_read(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "CMakeLists.txt").write_text("pkg_check_modules(B REQUIRED libb)\n")
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "CMakeLists.txt").write_text(
+        f"add_subdirectory({outside} out)\nadd_subdirectory(../outside up)\nadd_subdirectory(src)\n"
+    )
+    (proj / "src" / "CMakeLists.txt").write_text("pkg_check_modules(A REQUIRED liba)\n")
+    found, _ = extract(proj, "CMakeLists.txt")
+    assert {(n.kind, n.name) for n in found} == {("pkgconfig", "liba")}
 
 
 def test_subdirectories_are_read_but_vendored_and_submodules_are_not(tmp_path):

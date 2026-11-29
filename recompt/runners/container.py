@@ -228,13 +228,15 @@ class ContainerRunner:
         pulled = self._pull(self.image)
         if pulled.returncode == 0:
             return
+        failures = [f"{self.image}: {pulled.stderr.strip()}"]
         if self.fallback_image and self.fallback_image != self.image:
             failed, self.image = self.image, self.fallback_image
             pulled = self._pull(self.image)
             if pulled.returncode == 0:
                 self.warnings.append(f"Could not pull {failed}; using {self.image} instead")
                 return
-        raise DepsMissingError(f"Cannot pull the build image {self.image}: {pulled.stderr.strip()}")
+            failures.append(f"{self.image}: {pulled.stderr.strip()}")
+        raise DepsMissingError("Cannot pull the build image " + "; nor the fallback ".join(failures))
 
     def start(self) -> None:
         self._ensure_image()

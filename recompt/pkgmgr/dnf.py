@@ -44,6 +44,7 @@ ADAPTER = linux.LinuxAdapter(
     owner_of=lambda path: ["rpm", "-qf", "--queryformat", "%{NAME}\\n", path],
     parse_owner=parse_owner,
     index_note="dnf file lists (about 90 to 250 MB)",
+    host_install="sudo dnf install",
 )
 
 

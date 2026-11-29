@@ -4,13 +4,15 @@ from typing import NamedTuple
 from recompt.models import PlanNote, Requirement, Source, Step
 from recompt.pkgmgr.names import is_safe_name, refused_message
 
+OPTIONS = r"(?:\s+-\S+)*"
 INSTALL = re.compile(
-    r"^(?:sudo\s+)?(?:(?P<apt>apt-get|apt)\s+install|(?P<dnf>dnf|yum)\s+install|(?P<pacman>pacman)\s+-S[a-z]*"
+    rf"^(?:sudo\s+)?(?:(?P<apt>apt-get|apt){OPTIONS}\s+install|(?P<dnf>dnf|yum){OPTIONS}\s+install"
+    rf"|(?P<pacman>pacman){OPTIONS}\s+-S[yud]*"
     r"|(?P<apk>apk)\s+add|(?P<brew>brew)\s+install|(?P<choco>choco)\s+install|(?P<winget>winget)\s+install)"
     r"(?=\s|$)(?P<rest>.*)$"
 )
 MANAGERS = ("apt", "dnf", "pacman", "apk", "brew", "choco", "winget")
-APT_UPDATE = re.compile(r"^(?:sudo\s+)?(?:apt-get|apt)\s+update\b")
+APT_UPDATE = re.compile(rf"^(?:sudo\s+)?(?:apt-get|apt){OPTIONS}\s+update\b")
 NOT_FOR_BUILDING = re.compile(
     r"\b(test|tests|check|lint|clippy|fmt|format|coverage|codecov|upload|deploy|publish)\b", re.I
 )

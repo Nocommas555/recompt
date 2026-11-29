@@ -167,6 +167,17 @@ def test_requirements_merge_on_tool_and_manager():
     assert {(q.tool, q.manager) for q in p.requirements} >= {("cmake", "apt"), ("cmake", "brew")}
 
 
+def test_manager_tagged_copy_of_an_untagged_tool_is_dropped():
+    build = RUST.model_copy(update={"requirements": [
+        Requirement(tool="cmake", min_version="3.25", source=Source.BUILD_FILE, origin="CMakeLists.txt"),
+    ]})
+    ci = Finding(detector="github_actions", requirements=[tagged("cmake", "apt"), tagged("libx11-dev", "apt")])
+    p = build_plan([build, ci], copy=COPY, host_os="linux", readme_fallback=None, manager="apt")
+    assert sorted((q.tool, q.manager, q.min_version) for q in p.requirements) == [
+        ("cmake", None, "3.25"), ("libx11-dev", "apt", None),
+    ]
+
+
 def test_packages_for_another_manager_become_hint_notes():
     ci = Finding(
         detector="github_actions",

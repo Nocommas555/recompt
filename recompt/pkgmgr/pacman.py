@@ -54,6 +54,7 @@ ADAPTER = linux.LinuxAdapter(
     owner_of=lambda path: ["pacman", "-Qoq", path],
     parse_owner=parse_owner,
     index_note="pacman file database (about 50 MB)",
+    host_install="sudo pacman -S",
 )
 
 

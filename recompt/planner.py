@@ -40,7 +40,8 @@ def _requirements(groups: dict[Source, list[Finding]]) -> list[Requirement]:
                 merged[key] = req
             elif kept.min_version is None and req.min_version:
                 merged[key] = kept.model_copy(update={"min_version": req.min_version})
-    return list(merged.values())
+    untagged = {tool for tool, manager in merged if manager is None}
+    return [r for (tool, manager), r in merged.items() if manager is None or tool not in untagged]
 
 
 def _split_foreign(requirements: list[Requirement], manager: str | None) -> tuple[list[Requirement], list[PlanNote]]:

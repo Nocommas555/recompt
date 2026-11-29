@@ -251,8 +251,10 @@ def test_failed_pull_of_fallback_too_is_deps_missing():
     absent = missing_images(LIB + "fedora:99", LIB + "fedora:latest")
     run = fake_cmd({("docker", "image", "inspect"): absent, ("docker", "pull"): absent})
     r, _ = make_runner(run_cmd=run, image=LIB + "fedora:99", fallback_image=LIB + "fedora:latest")
-    with pytest.raises(DepsMissingError):
+    with pytest.raises(DepsMissingError) as exc:
         r.start()
+    assert "fedora:99" in exc.value.message and "fedora:latest" in exc.value.message
+    assert exc.value.message.count("manifest unknown") == 2
 
 
 def test_container_that_cannot_start_is_build_failure():

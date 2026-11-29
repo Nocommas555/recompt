@@ -18,6 +18,7 @@ from recompt.models import (
     Source,
     Step,
 )
+from recompt.pkgmgr.linux_adapters import ADAPTERS as LINUX_ADAPTERS
 
 STATUS = {
     errors.BuildFailedError: "build_failed",
@@ -147,7 +148,12 @@ class Pipeline:
         if libraries is None:
             self.ui.warn("ldconfig is not available on this machine, so the host library check was skipped")
             return
-        missing, warnings = self.host_check([program], workdir, runner.capture, libraries)
+        adapter = LINUX_ADAPTERS[self.image.manager]
+        try:
+            missing, warnings = self.host_check([program], workdir, runner.capture, libraries, adapter)
+        except (errors.StepTimeoutError, errors.CancelledError) as exc:
+            self.ui.warn(f"The host library check was stopped ({exc}); the program was built but not checked")
+            return
         for warning in warnings:
             self.ui.warn(warning)
         if not missing:
@@ -157,10 +163,15 @@ class Pipeline:
         unowned = [lib.name for lib in missing if not lib.package]
         message = ("The program needs shared libraries that are not installed on this machine: "
                    + ", ".join(lib.name for lib in missing))
+        if not self.image.matches_host:
+            message += (f"\n  The build used the {self.image.distro} image, not your distribution,"
+                        " so install these libraries with your own package manager")
+            self.ui.warn(message)
+            return
         if packages:
-            message += "\n  Install them with: sudo apt install " + " ".join(dict.fromkeys(packages))
+            message += f"\n  Install them with: {adapter.host_install} " + " ".join(dict.fromkeys(packages))
         if unowned:
-            message += "\n  No apt package in the build container provides: " + ", ".join(unowned)
+            message += f"\n  No {adapter.name} package in the build container provides: " + ", ".join(unowned)
         self.ui.warn(message)
 
     def _context(self) -> DetectContext:

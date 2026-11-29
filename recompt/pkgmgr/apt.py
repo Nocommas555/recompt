@@ -52,6 +52,7 @@ ADAPTER = linux.LinuxAdapter(
     parse_owner=parse_owner,
     index_note="apt-file index (about 410 MB)",
     version_ops=("=",),
+    host_install="sudo apt install",
 )
 
 
