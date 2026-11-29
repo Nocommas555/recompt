@@ -5,7 +5,9 @@ import uuid
 import pytest
 
 from recompt import hostlibs
+from recompt.models import SystemNeed
 from recompt.pkgmgr.linux import PathQuery
+from recompt.pkgmgr.resolve import resolve_needs
 from recompt.pkgmgr.linux_adapters import ADAPTERS
 from recompt.runners import make_runner
 from recompt.runners.container import INDEX_TIMEOUT, ImageChoice
@@ -69,6 +71,31 @@ def test_adapter_commands_work_in_the_real_image(tmp_path, manager, image):
     finally:
         runner.stop()
     print(f"{manager}: {time.monotonic() - started:.0f} s, index {size}, header from {package}, found {found}")
+
+
+LIVE_NEEDS = [
+    SystemNeed(kind="header", name="libudev.h", path_suffixes=["udev", "systemd"]),
+    SystemNeed(kind="pkgconfig", name="libudev"),
+    SystemNeed(kind="tool", name="lrelease"),
+    SystemNeed(kind="cmake-config", name="Qt6Charts"),
+    SystemNeed(kind="pkgconfig", name="zlib", guess=True),
+]
+
+
+@pytest.mark.parametrize("manager, image", IMAGES, ids=[m for m, _ in IMAGES])
+def test_resolver_finds_packages_for_real_needs(tmp_path, manager, image):
+    adapter = ADAPTERS[manager]
+    runner = start_runner(tmp_path, manager, image)
+    try:
+        resolved, warnings = resolve_needs(LIVE_NEEDS, runner.capture, adapter)
+        picked = {r.need.name: r.package for r in resolved}
+        assert all(picked.values()), (picked, warnings)
+        install = runner.capture(["sh", "-c", adapter.install(sorted(set(picked.values())))], root=True,
+                                 timeout=INDEX_TIMEOUT)
+        assert install.returncode == 0, install.stderr
+    finally:
+        runner.stop()
+    print(f"{manager}: {[(r.need.name, r.package, r.rule, r.candidates) for r in resolved]}")
 
 
 LIBC_OWNER = {"apt": "libc6", "dnf": "glibc", "pacman": "glibc"}

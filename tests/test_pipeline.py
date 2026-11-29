@@ -7,13 +7,16 @@ from recompt.models import (
     HostLibrary,
     InstallProposal,
     Requirement,
+    ResolvedNeed,
     Source,
     Step,
     StepResult,
+    SystemNeed,
     Target,
     WorkingCopy,
 )
 from recompt.pipeline import Pipeline, RunOptions
+from recompt.pkgmgr import dnf
 from recompt.runners.container import image_for
 
 
@@ -396,3 +399,74 @@ def test_no_ldconfig_on_host_skips_host_library_check_with_warning():
     result = p.run(opts())
     assert checked == [] and result.status == "ok"
     assert any("ldconfig" in w for w in ui.warnings)
+
+
+UDEV = SystemNeed(kind="header", name="libudev.h", origin="CMakeLists.txt")
+SDL = SystemNeed(kind="pkgconfig", name="sdl2", required=False, origin="CMakeLists.txt")
+
+
+def make_resolving(ui, requirements, proposals, resolved, known=None, **kw):
+    plan = COMPILED.model_copy(update={"requirements": requirements, "system_needs": [UDEV, SDL]})
+    p, runner, made = make(ui, plan=plan, proposals=proposals, **kw)
+    runner.capture = lambda argv, **kwargs: None
+    p.host_check = lambda *args: ([], [])
+    seen = {}
+
+    def check_names(names, capture, adapter):
+        seen["checked"] = (list(names), adapter.name)
+        good = [n for n in names if n in (known or names)]
+        return good, [n for n in names if n not in good]
+
+    def resolve_needs(needs, capture, adapter):
+        seen["needs"] = (list(needs), adapter.name, "start" in ui.events)
+        return resolved, ["No package found for these build needs: thing"]
+
+    p.check_names, p.resolve_needs = check_names, resolve_needs
+    p.propose = lambda reqs, host, **k: seen.setdefault("proposed", [r.tool for r in reqs]) and list(proposals)
+    return p, runner, seen
+
+
+def test_container_run_resolves_needs_after_start_and_installs_the_required_packages():
+    ui = FakeUI()
+    reqs = [Requirement(tool="cargo", source=Source.BUILD_FILE),
+            Requirement(tool="libx11-devel", source=Source.CI, manager="dnf"),
+            Requirement(tool="bogus-devel", source=Source.CI, manager="dnf")]
+    proposal = InstallProposal(manager="dnf", packages=["gcc", "libx11-devel", "bogus-devel"],
+                               commands=[st("install", "dnf install old", as_root=True)])
+    resolved = [ResolvedNeed(need=UDEV, package="systemd-devel", rule="only candidate"),
+                ResolvedNeed(need=SDL, rule="optional, not searched")]
+    p, runner, seen = make_resolving(ui, reqs, (proposal,), resolved, known=["libx11-devel"])
+    result = p.run(opts())
+    assert seen["checked"] == (["libx11-devel", "bogus-devel"], "dnf")
+    assert seen["needs"] == ([UDEV, SDL], "dnf", True)
+    [install] = [s for s in runner.ran if s.kind == "install"]
+    assert install.command == dnf.ADAPTER.install(["gcc", "libx11-devel", "systemd-devel"]) and install.as_root
+    assert result.status == "ok" and result.resolved_needs == resolved
+    assert any("bogus-devel" in w and "dnf" in w for w in ui.warnings)
+    assert any("No package found" in w for w in ui.warnings)
+
+
+def test_unknown_requirement_names_become_needs_and_are_not_proposed_as_packages():
+    ui = FakeUI()
+    reqs = [Requirement(tool="cargo", source=Source.BUILD_FILE),
+            Requirement(tool="lrelease", source=Source.PROSE, origin="README.md")]
+    resolved = [ResolvedNeed(need=SystemNeed(kind="tool", name="lrelease", source=Source.PROSE), package="qt6-linguist",
+                             rule="highest number")]
+    p, runner, seen = make_resolving(ui, reqs, (), resolved)
+    p.run(opts())
+    assert seen["proposed"] == ["cargo"]
+    names = [n.name for n in seen["needs"][0]]
+    assert names == ["libudev.h", "sdl2", "lrelease"]
+    [install] = [s for s in runner.ran if s.kind == "install"]
+    assert install.command == dnf.ADAPTER.install(["qt6-linguist"])
+
+
+def test_host_build_and_runners_without_capture_do_not_resolve():
+    ui = FakeUI()
+    p, runner, seen = make_resolving(ui, [Requirement(tool="lrelease", source=Source.PROSE)], (INSTALL,), [])
+    p.run(opts(host_build=True))
+    p2, runner2, seen2 = make_resolving(FakeUI(), [Requirement(tool="x", source=Source.CI, manager="dnf")], (INSTALL,), [])
+    del runner2.capture
+    p2.run(opts())
+    assert "needs" not in seen and "checked" not in seen2 and "needs" not in seen2
+    assert [s.command for s in runner2.ran if s.kind == "install"] == ["apt-get install -y x"]

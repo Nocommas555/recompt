@@ -18,7 +18,10 @@ from recompt.models import (
     Source,
     Step,
 )
+from recompt.detectors.system_needs import merge as merge_needs
+from recompt.pkgmgr import resolve
 from recompt.pkgmgr.linux_adapters import ADAPTERS as LINUX_ADAPTERS
+from recompt.pkgmgr.toolchains import install_step
 
 STATUS = {
     errors.BuildFailedError: "build_failed",
@@ -86,7 +89,11 @@ class Pipeline:
         clock=time.time,
         run_id: str | None = None,
         choose_image=runners.host_image,
+        resolve_needs=resolve.resolve_needs,
+        check_names=resolve.check_names,
     ):
+        self.resolve_needs = resolve_needs
+        self.check_names = check_names
         self.ui = ui
         self.host_os = host_os
         self.choose_image = choose_image
@@ -174,6 +181,33 @@ class Pipeline:
             message += f"\n  No {adapter.name} package in the build container provides: " + ", ".join(unowned)
         self.ui.warn(message)
 
+    def _container_installs(self, plan: BuildPlan, runner) -> list[Step] | None:
+        adapter = LINUX_ADAPTERS[self.image.manager]
+        passed = [r.tool for r in plan.requirements if r.manager == adapter.name]
+        if not passed and not plan.system_needs:
+            return None
+        unknown: list[str] = []
+        if passed:
+            _, unknown = self.check_names(passed, runner.capture, adapter)
+            if unknown:
+                self.ui.warn(f"Not {adapter.name} packages in the build container, so not installed: "
+                             + ", ".join(unknown))
+        added: list[str] = []
+        if plan.system_needs:
+            resolved, warnings = self.resolve_needs(plan.system_needs, runner.capture, adapter)
+            self.result.resolved_needs = resolved
+            for warning in warnings:
+                self.ui.warn(warning)
+            added = [r.package for r in resolved if r.package and r.need.required]
+        proposals = [p for p in self._proposals if p.manager != adapter.name]
+        own = [pkg for p in self._proposals if p.manager == adapter.name for pkg in p.packages]
+        packages = list(dict.fromkeys(pkg for pkg in own + added if pkg not in unknown))
+        if packages:
+            command = install_step(adapter.install(packages), as_root=True, shell="sh")
+            proposals.insert(0, InstallProposal(manager=adapter.name, packages=packages, commands=[command]))
+        self._proposals = proposals
+        return deps.install_steps([p for p in proposals if p.manager != "report-only"], approved=True)
+
     def _context(self) -> DetectContext:
         if self.host_os != "linux":
             manager = "brew" if self.host_os == "macos" else "winget"
@@ -195,6 +229,10 @@ class Pipeline:
             readme_fallback=lambda: self.readme(copy, ctx),
             manager=ctx.pkg_manager,
         )
+        in_container = self.host_os == "linux" and not opts.host_build
+        if in_container:
+            plan.requirements, extra = resolve.split_unknown(plan.requirements)
+            plan.system_needs = merge_needs(plan.system_needs + extra)
         if len(plan.targets) > 1:
             chosen = self._choose("Several programs can be built. Which one?", [t.name for t in plan.targets])
             plan.targets = [t for t in plan.targets if t.name == chosen]
@@ -222,6 +260,8 @@ class Pipeline:
             runner.start()
             for warning in getattr(runner, "warnings", []):
                 self.ui.warn(warning)
+            if in_container and hasattr(runner, "capture"):
+                install = self._container_installs(plan, runner) or install
             for step in install + work:
                 self.ui.step_started(step)
                 result = runner.run(step)

@@ -787,7 +787,7 @@
       bracket comments and parentheses inside quoted strings are
       ignored; `add_subdirectory` folders outside the project are not
       read; 455 passed (2026-11-29)
-  - [ ] 11.9 Write tests, then add `pkgmgr/resolve.py`, injected into the
+  - [X] 11.9 Write tests, then add `pkgmgr/resolve.py`, injected into the
     pipeline as `resolve_needs` (`Pipeline.resolve` already means the
     source resolver): query order
     (dnf capabilities first, then anchored file patterns), escaping, the
@@ -804,6 +804,22 @@
       and removed with it (410 / 245 / 61 MB for apt / dnf / pacman,
       11.6); keeping it between runs is decided as later work, not part
       of this story (2026-11-29)
+    → `resolve_needs` and `check_names` run after base setup in a Linux
+      container run; required needs only (optional ones listed as not
+      searched); resolved packages join the image manager's install
+      step, unknown pass-through names are dropped with a warning,
+      untagged names outside the toolchain table become `tool` /
+      `cmake-config` needs; `WRAPPERS` holds `qtchooser`; 486 passed
+      [live] (2026-11-29)
+    → live in ubuntu:noble, fedora:latest and archlinux:latest: libudev
+      header and `.pc`, `lrelease`, `Qt6Charts` and the `zlib` guess
+      all resolve and the picked packages install; Arch picks
+      `qt5-tools` for `lrelease` by the standard-path rule [live]
+      (2026-11-29)
+    → gap: a search past its time limit raises `StepTimeoutError` and
+      `capture` removes the container, so the run stops instead of
+      continuing with the needs unresolved as design "Error Handling"
+      says (2026-11-29)
   - [ ] 11.10 Write tests, then read documents on every run: the pipeline
     calls the README detector before `build_plan` (the planner's
     `readme_fallback` goes away); `extract_plan(sections, distro,
