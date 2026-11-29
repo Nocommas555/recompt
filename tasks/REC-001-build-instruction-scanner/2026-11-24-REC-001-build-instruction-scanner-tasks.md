@@ -834,12 +834,16 @@
     logs (Dolphin's libudev failure among them); resolve, second review
     of only the new packages (`--yes` approves), install, rerun; at most
     3 rounds and stop when a round finds nothing new; declined -> exit 1;
-    before the first CMake configure, the CMake probe (design 6b):
+    before each CMake configure round, the CMake probe (design 6b):
     dependency provider via `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` records
     expanded `find_package` arguments into a scratch folder, needs from
     them go through the resolver and second review; skipped with a
     notice below CMake 3.24; a live check on Eglantine shows
-    `Qt6Charts` recorded [verify: auto-test]
+    `Qt6Charts` recorded after the rounds that install X11 [verify: auto-test]
+    → proof 2026-11-29 (throwaway container, pip CMake 4.4.5): provider
+      recorded 63 expanded calls, then a bundled SDL3's
+      `message(FATAL_ERROR)` on missing X11 stopped configure before Qt6,
+      so one probe pass is not enough (2026-11-29)
   - [ ] 11.14 Write tests, then make the host library check per manager:
     `ldconfig -p` in the container for the library's path, `owner_of`
     by manager, the install line in the host's own manager only when the

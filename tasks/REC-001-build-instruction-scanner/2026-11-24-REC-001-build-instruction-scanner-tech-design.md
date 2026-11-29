@@ -437,8 +437,15 @@ infrastructure with fakes. Only `cli` prompts or exits.
      sets `required`. New needs go through the resolver and the second
      review below, before the real configure step runs. Limits: only
      `find_package` is covered (`pkg_check_modules` stays static), code
-     behind `if(<Pkg>_FOUND)` sees the package as missing, and an older
-     CMake skips the probe with a notice.
+     behind `if(<Pkg>_FOUND)` sees the package as missing, an older
+     CMake skips the probe with a notice, and a `message(FATAL_ERROR)`
+     that is not a `find_package` stops the probe early: on Eglantine
+     (2026-11-29 proof, CMake 4.4.5 from pip) 63 calls were recorded
+     with expanded arguments before a bundled SDL3 stopped on missing
+     X11, so Qt6 was not reached. The probe therefore runs again in each
+     configure-loop round after new packages are installed, and the
+     calls recorded just before the stop (here `X11`) are needs of that
+     round.
    - Applies to the plan's configure step: `cmake -S`/`-B`, `meson
      setup`, `./configure`. When it fails, its full output (captured
      to a file, not only the 40-line tail) is read for missing
