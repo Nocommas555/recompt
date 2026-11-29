@@ -135,11 +135,13 @@ infrastructure with fakes. Only `cli` prompts or exits.
          Eglantine's `qt6-charts-dev` is found;
        - CMake's built-in Find modules (OpenGL, X11, ZLIB) are not read;
          the resolver makes one `.pc` guess for them and the configure
-         loop (6b) covers the rest;
+         loop (6b) covers the rest; tool modules (Threads, PkgConfig,
+         OpenMP, Git, Python, Doxygen, Perl, Gettext) give no need;
        - a name containing `${…}` (`Qt${QT_VERSION_MAJOR}`) or given
          through `NAMES` alternatives (`find_package(QT NAMES Qt6
          Qt5)`) cannot be read without evaluating CMake; it is listed
-         as unresolved and left to the configure loop.
+         as unresolved and left to the CMake probe and the configure
+         loop (6b). The same holds for a `${…}` component.
      - `required` is true when the call says `REQUIRED` (Meson:
        `required: true` or no `required:` argument). Only required
        needs are installed; optional ones are listed in the plan
@@ -414,6 +416,29 @@ infrastructure with fakes. Only `cli` prompts or exits.
 6b. **Configure loop** (`recompt/pipeline.py` with
    `recompt/configure_errors.py`, Linux container runs; user decision
    2026-11-26)
+   - CMake probe (before the first configure attempt, user decision
+     2026-11-29): static reading (component 2) cannot read names that
+     come from variables, such as Eglantine's
+     `find_package(Qt6 REQUIRED COMPONENTS ${YUZU_QT_COMPONENTS})`. When
+     the configure step is `cmake -S` and the container's CMake is 3.24
+     or newer, recompt first runs the same configure command into a
+     scratch build folder (`/tmp/recompt-probe`, removed afterwards) with
+     `-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/opt/recompt/probe.cmake`. That
+     file sets a dependency provider (`cmake_language(
+     SET_DEPENDENCY_PROVIDER … SUPPORTED_METHODS FIND_PACKAGE)`) whose
+     macro writes each `find_package()` call's arguments, already
+     expanded by CMake, to `/tmp/recompt-probe/find_package.txt`, then
+     calls `find_package(<args without REQUIRED> BYPASS_PROVIDER)` so a
+     missing package does not stop the run. `if()` conditions are
+     evaluated by CMake, so only calls the build reaches are recorded.
+     Each recorded call becomes needs by the same rules as static
+     `find_package` reading (own Find module, `cmake-config` per
+     component, built-in guess); `REQUIRED` in the recorded arguments
+     sets `required`. New needs go through the resolver and the second
+     review below, before the real configure step runs. Limits: only
+     `find_package` is covered (`pkg_check_modules` stays static), code
+     behind `if(<Pkg>_FOUND)` sees the package as missing, and an older
+     CMake skips the probe with a notice.
    - Applies to the plan's configure step: `cmake -S`/`-B`, `meson
      setup`, `./configure`. When it fails, its full output (captured
      to a file, not only the 40-line tail) is read for missing

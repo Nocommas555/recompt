@@ -190,6 +190,20 @@ def test_without_a_manager_tagged_requirements_are_kept():
     assert not any(n.kind == "hint" for n in p.notes)
 
 
+def test_system_needs_merge_on_kind_and_name_and_required_wins():
+    from recompt.models import SystemNeed
+
+    build = RUST.model_copy(update={"system_needs": [
+        SystemNeed(kind="pkgconfig", name="libudev", required=False, origin="CMakeLists.txt"),
+        SystemNeed(kind="header", name="libudev.h", origin="CMakeLists.txt"),
+    ]})
+    prose = Finding(detector="readme", system_needs=[SystemNeed(kind="pkgconfig", name="libudev", source=Source.PROSE)])
+    p = plan([build, prose])
+    found = {(n.kind, n.name): n for n in p.system_needs}
+    assert set(found) == {("pkgconfig", "libudev"), ("header", "libudev.h")}
+    assert found[("pkgconfig", "libudev")].required
+
+
 def test_targets_come_from_the_primary_source_and_several_are_returned():
     f = RUST.model_copy(update={"targets": [Target(name="a"), Target(name="b")]})
     assert [t.name for t in plan([f, CI]).targets] == ["a", "b"]

@@ -750,7 +750,7 @@
     → a CI step containing `${{ … }}` is skipped whole, so an expression
       never becomes a package name (review finding 6 does not occur
       through the detector) (2026-11-29)
-  - [ ] 11.8 Write tests, then extract system needs in `cfamily`:
+  - [X] 11.8 Write tests, then extract system needs in `cfamily`:
     `pkg_check_modules` / `pkg_search_module`, Meson `dependency()`
     (built-in names skipped), `find_package` with the project's own Find
     module (`find_path` with `PATH_SUFFIXES`, `find_library`), else
@@ -761,6 +761,20 @@
     platform and test demotion; case-insensitive commands. Fixtures
     modelled on Dolphin (`FindLIBUDEV.cmake`, `Externals/`) and
     Eglantine (`find_package(Qt6 COMPONENTS Charts)`) [verify: auto-test]
+    → `detectors/system_needs.py` called by `cfamily`; the planner merges
+      needs by (kind, name) into `BuildPlan.system_needs`; built-in Find
+      modules give a `pkgconfig` guess, tool modules (Threads, PkgConfig,
+      Gettext, …) are skipped; 435 passed [live] (2026-11-29)
+    → real Dolphin source: 34 needs, among them `libudev.h`, `udev`,
+      `libevdev` from its own Find modules, Apple-only Qt plugins
+      optional, `Externals/` not read; real Eglantine: 27 needs, Qt6Widgets
+      required [live] (2026-11-29)
+    → found on real data and fixed: `${}` components were read as needs,
+      repeated `find_package` calls gave duplicates (2026-11-29)
+    → gap: real Eglantine names its Qt components through
+      `set(YUZU_QT_COMPONENTS … Charts …)` and `${YUZU_QT_COMPONENTS}`, so
+      `Qt6Charts` is unresolved here; the CMake probe added to 11.13
+      (design 6b) reads it from CMake itself (2026-11-29)
   - [ ] 11.9 Write tests, then add `pkgmgr/resolve.py`, injected into the
     pipeline as `resolve_needs` (`Pipeline.resolve` already means the
     source resolver): query order
@@ -819,8 +833,13 @@
     file), pkg-config, Meson and autotools messages tested on recorded
     logs (Dolphin's libudev failure among them); resolve, second review
     of only the new packages (`--yes` approves), install, rerun; at most
-    3 rounds and stop when a round finds nothing new; declined -> exit 1
-    [verify: auto-test]
+    3 rounds and stop when a round finds nothing new; declined -> exit 1;
+    before the first CMake configure, the CMake probe (design 6b):
+    dependency provider via `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` records
+    expanded `find_package` arguments into a scratch folder, needs from
+    them go through the resolver and second review; skipped with a
+    notice below CMake 3.24; a live check on Eglantine shows
+    `Qt6Charts` recorded [verify: auto-test]
   - [ ] 11.14 Write tests, then make the host library check per manager:
     `ldconfig -p` in the container for the library's path, `owner_of`
     by manager, the install line in the host's own manager only when the

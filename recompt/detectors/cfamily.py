@@ -1,5 +1,6 @@
 import re
 
+from recompt.detectors import system_needs
 from recompt.detectors.common import min_version, req, root, step
 from recompt.models import DetectContext, Finding, PlanNote, WorkingCopy
 
@@ -52,12 +53,14 @@ def detect(copy: WorkingCopy, ctx: DetectContext) -> list[Finding]:
         for cmd in commands
     ]
     notes = [PlanNote(kind="skipped", message=f"Also found {o}; using {origin}", sources=[o]) for o in others]
+    needs, need_notes = system_needs.extract(base, origin)
     return [
         Finding(
             detector="cfamily",
             ecosystem="cfamily",
             requirements=[req(t, origin, _tool_version(base, t)) for t in tools],
             steps=steps,
-            notes=notes,
+            notes=notes + need_notes,
+            system_needs=needs,
         )
     ]
