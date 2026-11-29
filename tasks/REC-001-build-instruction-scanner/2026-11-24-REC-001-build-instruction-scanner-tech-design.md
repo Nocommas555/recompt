@@ -150,10 +150,17 @@ infrastructure with fakes. Only `cli` prompts or exits.
        evaluated. To limit wrong installs, `if()` nesting is tracked:
        a need inside a block whose condition names another platform
        (`WIN32`, `APPLE`, `MSVC`, `ANDROID`, `IOS`, `EMSCRIPTEN`,
-       without `NOT`) or tests (`*TEST*`) is demoted to optional, and
-       every need inside any `if()` is marked "inside if()" in the
-       review. The configure loop only ever reports lookups the build
-       actually reached.
+       without `NOT`) or tests (`TEST`, `TESTS` or `TESTING` as a whole
+       `_`-separated part of a name, so `BUILD_TESTS` but not
+       `LATEST`) is demoted to optional, and every need inside any
+       `if()` is marked "inside if()" in the review. An `else()` or
+       later `elseif()` after a branch that selects this platform
+       (only platform words with `NOT`/`AND`, such as `NOT WIN32` or
+       `UNIX`) is demoted too, because it runs on another platform.
+       Bracket comments (`#[[ … ]]`, `#[=[ … ]=]`) and parentheses
+       inside quoted strings are ignored, and `add_subdirectory()`
+       folders outside the project are not read. The configure loop
+       only ever reports lookups the build actually reached.
    - CI (`github_actions`, `gitlab_ci`): CI steps are plan steps, with
      these rules:
      - GitHub Actions: pick the job whose `runs-on` matches the host OS
@@ -182,8 +189,14 @@ infrastructure with fakes. Only `cli` prompts or exits.
        `choco`/`winget install`) become one `Requirement` per package,
        tagged with that line's package manager
        (`ci_common.parse_install` returns the manager, not an "is apt"
-       flag). Requirements merge on (tool, manager), so the tag
-       survives the planner. A package is installed only when its
+       flag). Options before the subcommand are accepted
+       (`dnf -y install`, `apt-get -qq -y install`, and the same for
+       `apt-get update`); for pacman only install forms count (`-S`
+       with `y`, `u` or `d` letters), not `-Ss`, `-Si`, `-Sw` or
+       `-Sc`. Requirements merge on (tool, manager), so the tag
+       survives the planner; a tagged requirement for a tool that an
+       untagged requirement (build file) already names is dropped, so
+       one tool is not installed twice. A package is installed only when its
        manager is the build container's (Linux) or the host's (macOS,
        Windows); packages for any other manager become a `hint` note
        in the plan review and are not translated (PRD FR-6). The
@@ -355,7 +368,11 @@ infrastructure with fakes. Only `cli` prompts or exits.
      review, and only when the plan has system needs. It runs only
      recompt's own commands (index update and searches), never a plan
      step. On macOS and Windows system needs are listed as missing,
-     not installed (brew and winget have no file search).
+     not installed (brew and winget have no file search). Only
+     required needs are searched; optional ones are listed as "not
+     searched", and a plan with only optional needs downloads no
+     index. When every candidate for a need is a wrapper, the need is
+     unresolved.
    - Query order per need, most precise first:
      1. capability queries where the manager has them (dnf only):
         `pkgconfig(<module>)` for `pkgconfig` needs, `cmake(<Name>)`
@@ -616,8 +633,12 @@ infrastructure with fakes. Only `cli` prompts or exits.
         manager's `owner_of` gives the owning package (`dpkg -S
         <path>`, with the `:<arch>` suffix dropped; `rpm -qf <path>`;
         `pacman -Qo <path>`; `rpm` and `pacman` need a path, not a
-        bare name). No path or no owner -> the library is listed by
-        name only.
+        bare name). A path outside `/usr` is tried again with `/usr` in
+        front, because on merged-`/usr` systems (Ubuntu noble) dpkg
+        records `/usr/lib/…` while `ldconfig` reports `/lib/…`. No path
+        or no owner -> the library is listed by name only. A check
+        stopped by its time limit or Ctrl-C is a warning; the build
+        result stays `ok`.
      - Result: `RunResult.missing_host_libraries`. The report prints a
        warning with the libraries and one install line in the host's
        own manager (`sudo apt install`, `sudo dnf install` or
