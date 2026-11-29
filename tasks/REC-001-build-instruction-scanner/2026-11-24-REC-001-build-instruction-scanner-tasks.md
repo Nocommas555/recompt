@@ -723,11 +723,16 @@
       `/src`, root in `/`, notice then streamed lines, a 3 s limit raised
       `StepTimeoutError` and no container was left, every command logged
       [live] (2026-11-26)
-  - [ ] 11.6 Add container smoke tests (marker `container`), one per
+  - [X] 11.6 Add container smoke tests (marker `container`), one per
     manager: start the real image, run `base_setup`, `index_update`,
     search `libudev.pc`, `libudev.h` and `lrelease`, `install` the
     picked package, `owner_of` a file it installed; record time and
     index size [verify: docker]
+    → `tests/integration/test_pkgmgr_live.py`; 3 passed in Podman:
+      ubuntu:noble 46 s, index 410 MB, header from `libudev-dev`;
+      fedora:latest 39 s, 245 MB, `systemd-devel`; archlinux:latest
+      37 s, 61 MB, `systemd-libs`; `lrelease` found by every manager
+      [live] (2026-11-29)
   - [X] 11.7 Write tests, then keep package-manager tags through
     detection and planning: `parse_install` returns the manager and
     reads `apt`/`apt-get`, `dnf`/`yum`, `pacman -S`, `apk add`, `brew`,
@@ -769,6 +774,10 @@
     names checked with `check_name`; `.pc` guess for built-in Find
     modules marked "guess"; unresolved needs as warnings; resolved
     packages added to the proposal with their source [verify: auto-test]
+    - The index is downloaded inside the build container on every run
+      and removed with it (410 / 245 / 61 MB for apt / dnf / pacman,
+      11.6); keeping it between runs is decided as later work, not part
+      of this story (2026-11-29)
   - [ ] 11.10 Write tests, then read documents on every run: the pipeline
     calls the README detector before `build_plan` (the planner's
     `readme_fallback` goes away); `extract_plan(sections, distro,
