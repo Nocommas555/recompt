@@ -2,6 +2,7 @@ import sys
 from types import SimpleNamespace
 
 import anthropic
+import httpx
 import ollama
 import pytest
 from pydantic import ValidationError
@@ -41,12 +42,27 @@ def claude_with(result=None, error=None):
 
 def test_claude_calls_parse_with_schema_and_returns_parsed_output():
     backend, messages = claude_with(SimpleNamespace(parsed_output=PLAN, stop_reason="end_turn"))
-    assert backend.extract_plan(SECTIONS) == PLAN
+    assert backend.extract_plan(SECTIONS, "fedora", "dnf") == PLAN
     assert messages.kwargs["model"] == "claude-opus-5-5"
     assert messages.kwargs["max_tokens"] == 16000
     assert messages.kwargs["output_format"] is ExtractedPlan
     assert "run `make`" in messages.kwargs["messages"][0]["content"]
     assert "untrusted" in messages.kwargs["system"].lower()
+
+
+def test_prompt_names_the_build_container_and_asks_for_packages_not_install_steps():
+    backend, messages = claude_with(SimpleNamespace(parsed_output=PLAN, stop_reason="end_turn"))
+    backend.extract_plan(SECTIONS, "fedora", "dnf")
+    content = messages.kwargs["messages"][0]["content"]
+    assert "fedora" in content and "dnf" in content
+    system = messages.kwargs["system"]
+    assert "packages" in system and "requirements" in system
+    assert "never" in system.lower() and "install" in system.lower()
+    client = FakeOllama(content=PLAN.model_dump_json())
+    OllamaBackend(model="m", client=client).extract_plan(SECTIONS, "archlinux", "pacman")
+    ollama_user = client.kwargs["messages"][1]["content"]
+    assert "archlinux" in ollama_user and "pacman" in ollama_user
+    assert client.kwargs["messages"][0]["content"] == system
 
 
 @pytest.mark.parametrize(
@@ -61,32 +77,32 @@ def test_claude_calls_parse_with_schema_and_returns_parsed_output():
 def test_claude_api_errors_become_unavailable(error):
     backend, _ = claude_with(error=error)
     with pytest.raises(LLMUnavailable):
-        backend.extract_plan(SECTIONS)
+        backend.extract_plan(SECTIONS, "fedora", "dnf")
 
 
 def test_claude_missing_credentials_type_error_is_unavailable():
     backend, _ = claude_with(error=TypeError('"Could not resolve authentication method. Expected one of api_key"'))
     with pytest.raises(LLMUnavailable) as exc:
-        backend.extract_plan(SECTIONS)
+        backend.extract_plan(SECTIONS, "fedora", "dnf")
     assert "credentials" in str(exc.value)
 
 
 def test_claude_other_type_errors_are_not_swallowed():
     backend, _ = claude_with(error=TypeError("unexpected keyword argument"))
     with pytest.raises(TypeError):
-        backend.extract_plan(SECTIONS)
+        backend.extract_plan(SECTIONS, "fedora", "dnf")
 
 
 def test_claude_refusal_or_empty_output_is_unavailable():
     backend, _ = claude_with(SimpleNamespace(parsed_output=None, stop_reason="refusal"))
     with pytest.raises(LLMUnavailable):
-        backend.extract_plan(SECTIONS)
+        backend.extract_plan(SECTIONS, "fedora", "dnf")
 
 
 def test_claude_missing_package_is_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "anthropic", None)
     with pytest.raises(LLMUnavailable) as exc:
-        ClaudeBackend(model="m").extract_plan(SECTIONS)
+        ClaudeBackend(model="m").extract_plan(SECTIONS, "fedora", "dnf")
     assert "recompt[claude]" in str(exc.value)
 
 
@@ -104,7 +120,7 @@ class FakeOllama:
 def test_ollama_calls_chat_with_schema_and_validates():
     client = FakeOllama(content=PLAN.model_dump_json())
     backend = OllamaBackend(model="llama3.1:8b", client=client)
-    assert backend.extract_plan(SECTIONS) == PLAN
+    assert backend.extract_plan(SECTIONS, "fedora", "dnf") == PLAN
     assert client.kwargs["model"] == "llama3.1:8b"
     assert client.kwargs["format"] == ExtractedPlan.model_json_schema()
     assert client.kwargs["options"] == {"temperature": 0}
@@ -117,17 +133,31 @@ def test_ollama_calls_chat_with_schema_and_validates():
         FakeOllama(error=ConnectionError("Failed to connect to Ollama")),
         FakeOllama(content='{"steps": [{"kind": "nonsense", "command": 1}]}'),
         FakeOllama(content="not json"),
+        FakeOllama(error=httpx.ReadTimeout("timed out")),
+        FakeOllama(error=httpx.RemoteProtocolError("server disconnected")),
     ],
 )
 def test_ollama_errors_become_unavailable(client):
     with pytest.raises(LLMUnavailable):
-        OllamaBackend(model="m", client=client).extract_plan(SECTIONS)
+        OllamaBackend(model="m", client=client).extract_plan(SECTIONS, "fedora", "dnf")
+
+
+def test_ollama_client_has_a_time_limit(monkeypatch):
+    made = {}
+
+    def client(**kwargs):
+        made.update(kwargs)
+        return FakeOllama(content=PLAN.model_dump_json())
+
+    monkeypatch.setattr(ollama, "Client", client)
+    OllamaBackend(model="m", host="http://h:1").extract_plan(SECTIONS, "fedora", "dnf")
+    assert made["host"] == "http://h:1" and made["timeout"] > 0
 
 
 def test_ollama_missing_package_is_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "ollama", None)
     with pytest.raises(LLMUnavailable) as exc:
-        OllamaBackend(model="m").extract_plan(SECTIONS)
+        OllamaBackend(model="m").extract_plan(SECTIONS, "fedora", "dnf")
     assert "recompt[ollama]" in str(exc.value)
 
 

@@ -4,6 +4,7 @@ from recompt.collect import Collected
 from recompt.errors import BuildFailedError, CancelledError, DepsMissingError, NoPlanError, StepTimeoutError
 from recompt.models import (
     BuildPlan,
+    Finding,
     HostLibrary,
     InstallProposal,
     Requirement,
@@ -125,6 +126,7 @@ def make(ui, plan=COMPILED, host_os="linux", proposals=(INSTALL,), runner_kw=Non
         choose_image=lambda: choice,
         resolve=lambda source, ref: events.append("resolve") or (copy or WorkingCopy(path="/w", in_place=False, url="u")),
         detect=detect,
+        readme=lambda copy, ctx: [],
         build_plan=lambda findings, **kw: events.append("plan") or plan.model_copy(deep=True),
         propose=lambda reqs, host, **kw: events.append("propose") or list(proposals),
         missing=lambda reqs, host: [r for r in reqs],
@@ -332,16 +334,31 @@ def test_claude_backend_gets_notice_before_sending():
         name = "claude"
         model = "m"
 
-        def extract_plan(self, sections):
-            return "plan"
+        def extract_plan(self, sections, distro, manager):
+            return ("plan", distro, manager)
 
     ui = FakeUI()
     seen = {}
     p, _, _ = make(ui, llm=Claude())
     p.detect = lambda copy, ctx: seen.setdefault("llm", ctx.llm) and []
     p.run(opts(preview=True))
-    assert seen["llm"].extract_plan([]) == "plan"
+    assert seen["llm"].extract_plan([], "fedora", "dnf") == ("plan", "fedora", "dnf")
     assert ui.notices and "Claude" in ui.notices[0]
+
+
+def test_documents_are_read_on_every_run_and_join_the_other_findings():
+    ui = FakeUI()
+    build = Finding(detector="rust", steps=[st("build", ["cargo", "build"])])
+    prose = Finding(detector="readme", steps=[st("build", "make", source=Source.PROSE)])
+    seen = {}
+    p, _, _ = make(ui, contexts=[])
+    p.detect = lambda copy, ctx: ui.events.append("detect") or [build]
+    p.readme = lambda copy, ctx: ui.events.append("readme") or seen.setdefault("ctx", ctx) and [prose]
+    p.build_plan = lambda findings, **kw: (ui.events.append("plan"), seen.setdefault("findings", findings))[0] or COMPILED
+    p.run(opts(preview=True))
+    assert ui.events[:4] == ["resolve", "detect", "readme", "plan"]
+    assert seen["findings"] == [build, prose]
+    assert (seen["ctx"].distro, seen["ctx"].pkg_manager) == (FEDORA.distro, "dnf")
 
 
 def test_container_build_checks_host_libraries_before_stop_and_warns_with_the_image_manager():

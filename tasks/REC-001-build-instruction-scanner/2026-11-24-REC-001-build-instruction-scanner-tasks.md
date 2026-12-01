@@ -820,7 +820,7 @@
       `capture` removes the container, so the run stops instead of
       continuing with the needs unresolved as design "Error Handling"
       says (2026-11-29)
-  - [ ] 11.10 Write tests, then read documents on every run: the pipeline
+  - [X] 11.10 Write tests, then read documents on every run: the pipeline
     calls the README detector before `build_plan` (the planner's
     `readme_fallback` goes away); `extract_plan(sections, distro,
     manager)` in the base, Claude and Ollama backends and the notice
@@ -833,11 +833,31 @@
     (`readme.WANTED`); each extracted item's `origin` is the file of the
     section it came from, not the first section's file
     [verify: auto-test]
-  - [ ] 11.11 Run the live LLM test (marker `llm`) on the README
+    → extracted items carry the model's `file`; a package's manager
+      follows the documents' own install line; 499 passed (2026-12-01)
+    → live: `--preview --llm none` on a Cargo project with a README
+      warns that the documents were skipped and plans from Cargo.toml;
+      local Ollama (gemma4) gave the README's `apt install` package and
+      build step with origin README.md, after the manager rule fixed a
+      `dnf` label [live] (2026-12-01)
+  - [X] 11.11 Run the live LLM test (marker `llm`) on the README
     fixtures plus two new ones: m64py's README (apt line, `lrelease`)
     and a README with per-distribution sections, checked once with
     `apt`, `dnf` and `pacman` as the container manager
     [verify: manual-run-claude]
+    → 12 passed on local Ollama (gemma4; no Claude credentials in the
+      session, so the Claude backend is covered only by 5.12) [live]
+      (2026-12-01)
+    → the first run failed 5 of 12 and led to three README detector
+      rules (tech design, component 2): nested subsections stay in
+      their selected section, documented install lines join the
+      finding directly, and a system package with no documented
+      install line loses its manager (2026-12-01)
+    → review fixes: Ollama time limit and transport errors, install
+      lines read from code only, `;`/`||` split outside quotes, title
+      heading rule, launch-step note, per-file refused names, manager
+      case; 520 passed; live Ollama run keeps the README's apt package
+      [live] (2026-12-01)
   - [ ] 11.12 Write tests, then add the plan review: `UI.review(plan,
     proposals, resolved) -> bool` and `UI.interactive` replace
     `confirm_installs` / `confirm_prose`; early exit 5 when not

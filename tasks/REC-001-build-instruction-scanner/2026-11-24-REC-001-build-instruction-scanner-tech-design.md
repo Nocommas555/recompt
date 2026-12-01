@@ -218,7 +218,43 @@ infrastructure with fakes. Only `cli` prompts or exits.
      `packages` with their manager, tool and library names without a
      manager go into `requirements`, and setup steps never contain
      package installs; any extracted setup step that parses as an
-     install line is dropped and its packages kept.
+     install line is dropped and its packages kept. Steps are checked
+     line by line and per part between `&&`, `||` and `;` outside
+     quotes, so `apt-get update && apt-get install …` leaves nothing,
+     the other parts stay with their separators, and a `;` inside a
+     quoted name never splits it.
+     An extracted package whose name appears in the documents' own
+     install lines (plain text included) under exactly one other
+     manager takes that manager: a small model labelled an `apt
+     install` package with the build manager `dnf` in a live run
+     (2026-12-01), and the document text is the more reliable source.
+     The model's manager is trimmed and lower-cased first; `apt-get`
+     and `yum` are read as `apt` and `dnf`. A package tagged with a
+     system manager (`apt`, `dnf`, `pacman`, `apk`, `brew`, `choco`,
+     `winget`) whose name is in no documented install line becomes a
+     requirement without a manager, so it goes through the system-need
+     resolver instead of being passed to a manager unchecked; other
+     managers (npm, pip, …) are kept as given.
+     Install lines written as code (fenced or 4-space/tab indented
+     blocks, inline code spans, a leading `$ ` prompt) also join the
+     finding directly (manager-tagged, `origin` its section's file), so
+     a model that keeps only the build distribution's packages does not
+     hide the others: the planner turns them into hints. In a live run
+     gemma4 returned no packages for m64py's Ubuntu-only apt line when
+     the build used dnf (2026-12-01). Plain-text lines are not added
+     this way, because a sentence such as "apt install cmake and then
+     run make" would add its words as packages. Unsafe names from either
+     path give one refused-names warning per file they came from.
+     Without an LLM the documents stay skipped, these lines included.
+     A selected section runs to the next heading of the same or a
+     higher level, so its nested subsections (`### Fedora` under
+     `## Dependencies`) are sent with it; a wanted heading inside an
+     already selected section is not selected again. Setext `=`
+     underlines are level 1, `-` level 2. Exception: a wanted first
+     heading that is the file's only heading at its level (the
+     document title, e.g. `# Build Tools`) contributes only its own
+     text up to the next heading when a later heading is also wanted,
+     so the whole file is not sent as one section.
      Selects build-related sections by heading (build, install,
      compile/compiling, usage, getting started, quick start,
      dependencies, requirements, prerequisites; the last three are
@@ -242,7 +278,8 @@ infrastructure with fakes. Only `cli` prompts or exits.
      build steps go into `BuildPlan.fallback_steps` instead of the
      plan's steps, with a note; prose requirements, packages and system
      needs are always kept. Prose install lines are never fallback
-     steps (their packages are already in the proposal).
+     steps (their packages are already in the proposal). Prose launch
+     steps are then not used, and a `conflict` note says so.
    - System needs from every finding are merged by (kind, name) into
      `BuildPlan.system_needs`; a need is required if any source says
      so.
@@ -762,9 +799,11 @@ class StepResult(BaseModel):
     duration_s: float
 
 class ExtractedPlan(BaseModel):  # LLM output schema
-    requirements: list[ExtractedRequirement]   # tool, min_version
-    packages: list[ExtractedPackage]           # manager, name: only lines for a named manager
-    steps: list[ExtractedStep]                 # kind (setup|build|launch), command, shell, cwd
+    requirements: list[ExtractedRequirement]   # tool, min_version, file
+    packages: list[ExtractedPackage]           # manager, name, file: only lines for a named manager
+    steps: list[ExtractedStep]                 # kind (setup|build|launch), command, shell, cwd, file
+    # file: the section file the model names for the item; an empty or
+    # unknown value falls back to the first section's file
 
 class BuildPlan(BaseModel):
     project_kind: Literal["compiled", "interpreted"]
@@ -804,7 +843,7 @@ class RunResult(BaseModel):
 
 The README detector converts `ExtractedPlan` into a `Finding`, setting
 `source=PROSE` and `origin` to the file of the section each item came
-from (today every step gets the first section's file); each extracted package
+from (the model reports it in each item's `file`); each extracted package
 becomes a `Requirement` with its `manager`. The old
 `Step.needs_confirm` flag is removed: the plan review covers every
 step, and the review marks PROSE items.
@@ -936,8 +975,11 @@ cli ──> pipeline.run(input, options)
 - An install of approved packages that fails is a build failure
   (exit 1) naming the install step, as today. Claude errors are caught
   most-specific first (`RateLimitError`, `APIStatusError`,
-  `APIConnectionError`); Ollama `ResponseError` and Pydantic
-  `ValidationError` are handled the same way.
+  `APIConnectionError`); Ollama `ResponseError`, httpx transport
+  errors and Pydantic `ValidationError` are handled the same way. The
+  Ollama client has a 600-second request time limit (the library's
+  default is none), because documents are read on every run and a
+  stalled server must not block it.
 - Installed packages and partial output are not undone; the log lists
   every command run.
 

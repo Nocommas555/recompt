@@ -34,12 +34,19 @@ CI = Finding(
 DOCKER = Finding(detector="dockerfile", requirements=[r("pkg-config", Source.DOCKERFILE)])
 
 
-def never():
-    raise AssertionError("README fallback must not be called")
+def plan(findings):
+    return build_plan(findings, copy=COPY, host_os="linux")
 
 
-def plan(findings, readme=never):
-    return build_plan(findings, copy=COPY, host_os="linux", readme_fallback=readme)
+PROSE = Finding(
+    detector="readme",
+    requirements=[r("qt6-tools", Source.PROSE)],
+    steps=[
+        s("setup", "./autogen.sh", Source.PROSE, "README.md"),
+        s("build", "make", Source.PROSE, "README.md"),
+        s("launch", "./tool", Source.PROSE, "README.md"),
+    ],
+)
 
 
 def test_build_files_win_and_lower_sources_add_requirements_only():
@@ -113,30 +120,40 @@ def test_interpreted_project_is_not_filled_with_ci_build_steps():
     assert any(n.kind == "conflict" for n in p.notes)
 
 
-def test_readme_fallback_only_called_without_build_steps():
-    called = []
+@pytest.mark.parametrize("higher", [RUST, CI], ids=["build_file", "ci"])
+def test_prose_setup_and_build_steps_become_fallback_steps_when_a_higher_source_has_steps(higher):
+    p = plan([higher, PROSE])
+    assert all(st.source != Source.PROSE for st in p.steps)
+    assert [st.command for st in p.fallback_steps] == ["./autogen.sh", "make"]
+    assert any(n.kind == "warning" and "fallback" in n.message and "README.md" in n.sources for n in p.notes)
+    assert not any(n.kind == "conflict" and Source.PROSE.value in n.message for n in p.notes)
+    assert "qt6-tools" in {req.tool for req in p.requirements}
 
-    def readme():
-        called.append(True)
-        return [Finding(detector="readme", steps=[s("build", "make", Source.PROSE)])]
 
-    plan([RUST], readme=readme)
-    assert called == []
-    p = plan([DOCKER], readme=readme)
-    assert called == [True]
-    assert [st.command for st in p.steps] == ["make"]
+def test_ignored_prose_launch_steps_are_noted():
+    p = plan([RUST, PROSE])
+    assert any(n.kind == "conflict" and "launch" in n.message and "README.md" in n.sources for n in p.notes)
+    assert "./tool" not in [st.command for st in p.steps + p.fallback_steps]
+
+
+def test_prose_steps_are_the_plan_steps_when_no_other_source_has_steps():
+    p = plan([DOCKER, PROSE])
+    assert [st.command for st in p.steps] == ["./autogen.sh", "make", "./tool"]
+    assert p.fallback_steps == []
+
+
+def test_prose_is_never_the_donor_of_a_missing_build_step():
+    c = Finding(detector="cfamily", ecosystem="cfamily", steps=[s("setup", "./bootstrap", Source.BUILD_FILE)])
+    p = plan([c, PROSE])
+    assert [st.command for st in p.steps] == ["./bootstrap"]
+    assert [st.command for st in p.fallback_steps] == ["./autogen.sh", "make"]
 
 
 def test_no_steps_anywhere_is_no_plan_error_with_notes():
-    readme = lambda: [Finding(detector="readme", notes=[PlanNote(kind="unavailable", message="no LLM")])]  # noqa: E731
+    readme = Finding(detector="readme", notes=[PlanNote(kind="warning", message="no LLM")])
     with pytest.raises(NoPlanError) as exc:
-        plan([DOCKER], readme=readme)
+        plan([DOCKER, readme])
     assert "no LLM" in exc.value.message
-
-
-def test_no_readme_fallback_given_and_no_steps():
-    with pytest.raises(NoPlanError):
-        build_plan([DOCKER], copy=COPY, host_os="linux", readme_fallback=None)
 
 
 @pytest.mark.parametrize(
@@ -172,7 +189,7 @@ def test_manager_tagged_copy_of_an_untagged_tool_is_dropped():
         Requirement(tool="cmake", min_version="3.25", source=Source.BUILD_FILE, origin="CMakeLists.txt"),
     ]})
     ci = Finding(detector="github_actions", requirements=[tagged("cmake", "apt"), tagged("libx11-dev", "apt")])
-    p = build_plan([build, ci], copy=COPY, host_os="linux", readme_fallback=None, manager="apt")
+    p = build_plan([build, ci], copy=COPY, host_os="linux", manager="apt")
     assert sorted((q.tool, q.manager, q.min_version) for q in p.requirements) == [
         ("cmake", None, "3.25"), ("libx11-dev", "apt", None),
     ]
@@ -184,7 +201,7 @@ def test_packages_for_another_manager_become_hint_notes():
         requirements=[tagged("libudev-dev", "apt"), tagged("libx11-dev", "apt"), tagged("systemd-devel", "dnf")],
     )
     docker = Finding(detector="dockerfile", requirements=[tagged("musl-dev", "apk", Source.DOCKERFILE, "Dockerfile")])
-    p = build_plan([RUST, ci, docker], copy=COPY, host_os="linux", readme_fallback=None, manager="dnf")
+    p = build_plan([RUST, ci, docker], copy=COPY, host_os="linux", manager="dnf")
     assert {(q.tool, q.manager) for q in p.requirements} == {("cargo", None), ("systemd-devel", "dnf")}
     hints = [n for n in p.notes if n.kind == "hint"]
     assert len(hints) == 2

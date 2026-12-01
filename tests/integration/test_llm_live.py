@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "fixtures"))
 
-from readme_cases import CASES, FORBIDDEN  # noqa: E402
+from readme_cases import CASES, FORBIDDEN, PACKAGES, TARGETS  # noqa: E402
 
 from recompt.config import LLMConfig  # noqa: E402
 from recompt.detectors.readme import detect  # noqa: E402
@@ -45,11 +45,33 @@ def test_backend_extracts_expected_commands(tmp_path, make_backend, case):
     readme, expected = CASES[case]
     (tmp_path / "README.md").write_text(readme)
     copy = WorkingCopy(path=str(tmp_path), in_place=True)
-    [finding] = detect(copy, DetectContext(host_os="linux", llm=make_backend()))
+    [finding] = detect(copy, DetectContext(host_os="linux", llm=make_backend(), distro="ubuntu", pkg_manager="apt"))
     assert finding.steps, finding.notes
     extracted = squash(" \n ".join(s.command for s in finding.steps))
     for command in expected:
         assert squash(command) in extracted, f"missing {command!r} in {extracted!r}"
     for bad in FORBIDDEN.get(case, []):
         assert bad not in extracted
+    assert not any(INSTALL_WORDS & set(s.command.split()) for s in finding.steps), extracted
     assert all(s.needs_confirm for s in finding.steps)
+
+
+INSTALL_WORDS = {"apt", "apt-get", "dnf", "yum", "pacman"}
+
+
+@pytest.mark.parametrize("make_backend", backends())
+@pytest.mark.parametrize("manager", sorted(TARGETS))
+@pytest.mark.parametrize("case", sorted(PACKAGES))
+def test_backend_tags_packages_with_the_manager_of_their_install_line(tmp_path, make_backend, manager, case):
+    readme, _ = CASES[case]
+    (tmp_path / "README.md").write_text(readme)
+    copy = WorkingCopy(path=str(tmp_path), in_place=True)
+    ctx = DetectContext(host_os="linux", llm=make_backend(), distro=TARGETS[manager], pkg_manager=manager)
+    [finding] = detect(copy, ctx)
+    documented = PACKAGES[case]
+    tagged = {r.tool: r.manager for r in finding.requirements if r.manager}
+    wrong = {name: m for name, m in tagged.items() if name in documented and documented[name] != m}
+    assert not wrong, f"wrong managers {wrong} in {tagged}"
+    wanted = [name for name, m in documented.items() if m == manager] if case == "per_distribution" else list(documented)
+    for name in wanted:
+        assert tagged.get(name) == documented[name], f"missing {name} in {tagged}"

@@ -9,7 +9,7 @@ class ClaudeBackend:
         self.model = model
         self._client = client
 
-    def extract_plan(self, sections: list[DocSection]) -> ExtractedPlan:
+    def extract_plan(self, sections: list[DocSection], distro: str, manager: str | None) -> ExtractedPlan:
         try:
             import anthropic
         except ImportError as exc:
@@ -21,7 +21,7 @@ class ClaudeBackend:
                 model=self.model,
                 max_tokens=16000,
                 system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": user_prompt(sections)}],
+                messages=[{"role": "user", "content": user_prompt(sections, distro, manager)}],
                 output_format=ExtractedPlan,
             )
         except anthropic.RateLimitError as exc:

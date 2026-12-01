@@ -1,5 +1,3 @@
-from typing import Callable
-
 from recompt.errors import NoPlanError
 from recompt.launch import resolve_launch
 from recompt.detectors.system_needs import merge as merge_needs
@@ -14,9 +12,6 @@ DETECTOR_SOURCE = {
 }
 INTERPRETED = {"node", "python"}
 COMPILED = {"rust", "go", "cfamily"}
-
-ReadmeFallback = Callable[[], list[Finding]]
-
 
 def _source(finding: Finding) -> Source:
     return DETECTOR_SOURCE.get(finding.detector, Source.BUILD_FILE)
@@ -136,13 +131,8 @@ def build_plan(
     *,
     copy: WorkingCopy,
     host_os: str,
-    readme_fallback: ReadmeFallback | None,
     manager: str | None = None,
 ) -> BuildPlan:
-    findings = list(findings)
-    if not _work(findings) and readme_fallback is not None:
-        findings += readme_fallback()
-
     groups: dict[Source, list[Finding]] = {s: [] for s in PRIORITY}
     for f in findings:
         groups[_source(f)].append(f)
@@ -154,6 +144,29 @@ def build_plan(
         raise NoPlanError("No build instructions found" + (f" ({detail})" if detail else ""))
 
     primary_source, others = ranked[0], ranked[1:]
+    fallback: list[Step] = []
+    if primary_source != Source.PROSE and Source.PROSE in others:
+        others = [src for src in others if src != Source.PROSE]
+        fallback = [s for s in _work(groups[Source.PROSE]) if s.kind in ("setup", "build")]
+        if fallback:
+            notes.append(
+                PlanNote(
+                    kind="warning",
+                    message=f"{len(fallback)} step(s) from documents kept as fallback steps, "
+                    f"used only if the steps from {primary_source.value} fail",
+                    sources=_origins(fallback),
+                )
+            )
+        launches = [s for s in _work(groups[Source.PROSE]) if s.kind == "launch"]
+        if launches:
+            notes.append(
+                PlanNote(
+                    kind="conflict",
+                    message=f"Using steps from {primary_source.value}; ignored {len(launches)} launch step(s) "
+                    "from documents",
+                    sources=_origins(launches),
+                )
+            )
     primary = groups[primary_source]
     steps = _work(primary)
 
@@ -203,4 +216,5 @@ def build_plan(
         targets=[t for f in primary for t in f.targets],
         notes=notes,
         system_needs=merge_needs([n for f in findings for n in f.system_needs]),
+        fallback_steps=fallback,
     )

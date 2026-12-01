@@ -60,9 +60,9 @@ class NoticingBackend:
         self.backend, self.ui = backend, ui
         self.name, self.model = backend.name, backend.model
 
-    def extract_plan(self, sections):
+    def extract_plan(self, sections, distro, manager):
         self.ui.notice(f"Sending {len(sections)} README section(s) to the Claude API ({self.model})")
-        return self.backend.extract_plan(sections)
+        return self.backend.extract_plan(sections, distro, manager)
 
 
 def _as_text(command) -> str:
@@ -222,13 +222,8 @@ class Pipeline:
             self.ui.warn(f"Building in place: build output is written into {copy.path}")
         ctx = self._context()
         findings = self.detect(copy, ctx)
-        plan = self.build_plan(
-            findings,
-            copy=copy,
-            host_os=self.host_os,
-            readme_fallback=lambda: self.readme(copy, ctx),
-            manager=ctx.pkg_manager,
-        )
+        findings += self.readme(copy, ctx)
+        plan = self.build_plan(findings, copy=copy, host_os=self.host_os, manager=ctx.pkg_manager)
         in_container = self.host_os == "linux" and not opts.host_build
         if in_container:
             plan.requirements, extra = resolve.split_unknown(plan.requirements)

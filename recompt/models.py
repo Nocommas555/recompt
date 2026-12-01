@@ -110,6 +110,7 @@ class StepResult(BaseModel):
 class ExtractedRequirement(BaseModel):
     tool: str
     min_version: str | None = None
+    file: str = ""
 
 
 class ExtractedStep(BaseModel):
@@ -117,11 +118,13 @@ class ExtractedStep(BaseModel):
     command: str
     shell: Literal["sh", "bash", "pwsh", "cmd"] = "sh"
     cwd: str = "."
+    file: str = ""
 
 
 class ExtractedPackage(BaseModel):
     manager: str
     name: str
+    file: str = ""
 
 
 class ExtractedPlan(BaseModel):
@@ -137,6 +140,7 @@ class BuildPlan(BaseModel):
     targets: list[Target] = Field(default_factory=list)
     notes: list[PlanNote] = Field(default_factory=list)
     system_needs: list[SystemNeed] = Field(default_factory=list)
+    fallback_steps: list[Step] = Field(default_factory=list)
 
 
 class InstallProposal(BaseModel):
