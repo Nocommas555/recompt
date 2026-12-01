@@ -133,7 +133,6 @@ def test_backend_plan_becomes_prose_finding_needing_confirmation(tmp_path):
     assert f.requirements[0].tool == "cmake" and f.requirements[0].source == Source.PROSE
     [step] = f.steps
     assert step.source == Source.PROSE
-    assert step.needs_confirm is True
     assert step.shell == "sh"
     assert step.origin == "README.md"
 

@@ -1,4 +1,4 @@
-from recompt.models import InstallProposal, Requirement
+from recompt.models import InstallProposal, ProposedPackage, Requirement
 from recompt.pkgmgr.toolchains import TOOLCHAINS, install_step
 
 MSVC = "Microsoft.VisualStudio.2022.BuildTools"
@@ -11,26 +11,31 @@ def _command(package_id: str) -> list[str]:
 
 
 def propose(requirements: list[Requirement]) -> list[InstallProposal]:
-    ids: list[str] = []
-    report: list[str] = []
+    ids: list[ProposedPackage] = []
+    report: list[ProposedPackage] = []
     extra: list[InstallProposal] = []
 
     for req in requirements:
         info = TOOLCHAINS.get(req.tool)
         if info and info.installer == "npm":
             extra.append(
-                InstallProposal(manager="npm", packages=[req.tool], commands=[install_step(["npm", "install", "-g", req.tool], as_root=False)])
+                InstallProposal(
+                    manager="npm", packages=[ProposedPackage.of(req.tool, req)],
+                    commands=[install_step(["npm", "install", "-g", req.tool], as_root=False)],
+                )
             )
         elif info and info.winget:
-            if info.winget not in ids:
-                ids.append(info.winget)
+            if info.winget not in [p.name for p in ids]:
+                ids.append(ProposedPackage.of(info.winget, req))
         else:
-            report.append(req.tool)
+            report.append(ProposedPackage.of(req.tool, req))
 
     proposals = []
     if ids:
         proposals.append(
-            InstallProposal(manager="winget", packages=ids, commands=[install_step(_command(i), as_root=False) for i in ids])
+            InstallProposal(
+                manager="winget", packages=ids, commands=[install_step(_command(p.name), as_root=False) for p in ids]
+            )
         )
     if report:
         proposals.append(InstallProposal(manager="report-only", packages=report))

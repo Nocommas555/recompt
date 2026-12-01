@@ -1,7 +1,7 @@
 import shlex
 from pathlib import Path
 
-from recompt.models import BuildPlan, InstallProposal, RunResult, Step
+from recompt.models import BuildPlan, InstallProposal, ResolvedNeed, RunResult, Source, Step
 from recompt.source import strip_credentials
 
 
@@ -9,19 +9,54 @@ def command_text(command) -> str:
     return command if isinstance(command, str) else shlex.join(command)
 
 
-def format_plan(plan: BuildPlan, proposals: list[InstallProposal]) -> str:
+LLM_MARK = "read by the LLM from the documents"
+
+
+def _from(origin: str, source: Source) -> str:
+    where = origin or source.value
+    return f"(from {where}, {LLM_MARK})" if source == Source.PROSE else f"(from {where})"
+
+
+def _needs(plan: BuildPlan, resolved: list[ResolvedNeed]) -> list[str]:
+    if not resolved:
+        return [f"  {n.kind} {n.name}   (looked up in the build container) {_from(n.origin, n.source)}"
+                for n in plan.system_needs]
+    lines = []
+    for r in resolved:
+        need = f"  {r.need.kind} {r.need.name}"
+        where = _from(r.need.origin, r.need.source)
+        if r.package:
+            others = f"; other candidates: {', '.join(r.candidates)}" if r.candidates else ""
+            lines.append(f"{need} -> {r.package}   (rule: {r.rule}{others}) {where}")
+        elif not r.need.required:
+            lines.append(f"{need}: optional, not installed {where}")
+        else:
+            lines.append(f"{need}: no package found {where}")
+    return lines
+
+
+def format_plan(plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed] = ()) -> str:
     lines = [f"Plan ({plan.project_kind} project):"]
     for step in plan.steps:
-        mark = "  [needs your OK]" if step.needs_confirm else ""
         first, *rest = command_text(step.command).splitlines() or [""]
-        lines.append(f"  {step.kind:7} {first}   (from {step.origin or step.source.value}){mark}")
+        lines.append(f"  {step.kind:7} {first}   {_from(step.origin, step.source)}")
         lines += [f"          {more}" for more in rest]
     for target in plan.targets:
         lines.append(f"  target  {target.name}" + (f" -> {target.expected_path}" if target.expected_path else ""))
-    installs = [p for p in proposals if p.packages]
+    installs = [p for p in proposals if p.packages and p.manager != "report-only"]
     if installs:
-        lines.append("Dependencies:")
-        lines += [f"  {p.manager}: {' '.join(p.packages)}" for p in installs]
+        lines.append("Packages to install:")
+        for p in installs:
+            lines.append(f"  {p.manager}:")
+            lines += [f"    {pkg.name}   {_from(pkg.origin, pkg.source)}" for pkg in p.packages]
+    needs = _needs(plan, list(resolved))
+    if needs:
+        lines.append("System needs:")
+        lines += needs
+    report = [pkg for p in proposals if p.manager == "report-only" for pkg in p.packages]
+    if report:
+        lines.append("Not installed automatically (refused name or no installer):")
+        lines += [f"  {pkg.name}   {_from(pkg.origin, pkg.source)}" for pkg in report]
     if plan.notes:
         lines.append("Notes:")
         lines += [f"  {n.kind}: {n.message}" for n in plan.notes]
@@ -43,7 +78,8 @@ def format_result(result: RunResult) -> str:
         if result.completed_steps:
             lines.append(f"Completed steps: {len(result.completed_steps)}")
     if result.missing:
-        lines.append("Missing: " + ", ".join(r.tool for r in result.missing))
+        label = "Would have been installed" if result.status == "no_plan" else "Missing"
+        lines.append(f"{label}: " + ", ".join(r.tool for r in result.missing))
     if result.log_path:
         lines.append(f"Log: {result.log_path}")
     return "\n".join(lines)

@@ -9,7 +9,7 @@ from platformdirs import user_log_path
 from recompt import errors
 from recompt.config import load_config
 from recompt.llm import select_backend
-from recompt.models import InstallProposal, RunResult, Step
+from recompt.models import InstallProposal, ResolvedNeed, RunResult, Step
 from recompt.proc import current_os
 from recompt.report import RunLog, command_text, format_plan, format_result
 
@@ -39,31 +39,22 @@ class TerminalUI:
     def notice(self, msg: str) -> None:
         self._print(f"note: {msg}", self.err)
 
-    def show_plan(self, plan, proposals: list[InstallProposal]) -> None:
-        self._print(format_plan(plan, proposals))
+    @property
+    def interactive(self) -> bool:
+        return self.is_tty()
 
-    def _yes(self, question: str) -> bool:
-        return self.ask(f"{question} [y/N] ").strip().lower() in YES
+    def show_plan(self, plan, proposals: list[InstallProposal], resolved: list[ResolvedNeed] = ()) -> None:
+        self._print(format_plan(plan, proposals, resolved))
 
-    def confirm_installs(self, proposals: list[InstallProposal]) -> bool:
-        self._print("Missing dependencies:")
+    def review(self, plan, proposals: list[InstallProposal], resolved: list[ResolvedNeed]) -> bool:
+        self.show_plan(plan, proposals, resolved)
         for p in proposals:
-            self._print(f"  {p.manager}: {' '.join(p.packages)}")
             for step in p.commands:
                 self._print(f"  will run: {command_text(step.command)}")
-        if not self.is_tty():
-            self.warn("Installing dependencies needs confirmation; run in a terminal or pass --yes")
+        if not self.interactive:
+            self.warn("The plan needs your approval: run recompt in a terminal, or pass --yes to approve it")
             return False
-        return self._yes("Install these dependencies?")
-
-    def confirm_prose(self, steps: list[Step]) -> bool:
-        self._print("These steps were read from README text and need your OK:")
-        for step in steps:
-            self._print(f"  {command_text(step.command)}   (from {step.origin})")
-        if not self.is_tty():
-            self.warn("Steps from README text need confirmation in an interactive terminal; --yes does not cover them")
-            return False
-        return self._yes("Run these steps?")
+        return self.ask("Run this plan? [y/N] ").strip().lower() in YES
 
     def choose(self, prompt: str, options: list[str]) -> str:
         if not self.is_tty():
@@ -100,7 +91,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--host-build", action="store_true", help="on Linux, build on the host without a container")
     parser.add_argument("--timeout", type=int, help="time limit per step in seconds")
     parser.add_argument("--llm", choices=["auto", "claude", "ollama", "none"], help="backend for README instructions")
-    parser.add_argument("--yes", action="store_true", help="install missing dependencies without asking")
+    parser.add_argument(
+        "--yes", action="store_true",
+        help="approve the plan review without asking, including steps and packages read from documents",
+    )
     return parser.parse_args(argv)
 
 

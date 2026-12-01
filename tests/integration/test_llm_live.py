@@ -53,7 +53,6 @@ def test_backend_extracts_expected_commands(tmp_path, make_backend, case):
     for bad in FORBIDDEN.get(case, []):
         assert bad not in extracted
     assert not any(INSTALL_WORDS & set(s.command.split()) for s in finding.steps), extracted
-    assert all(s.needs_confirm for s in finding.steps)
 
 
 INSTALL_WORDS = {"apt", "apt-get", "dnf", "yum", "pacman"}

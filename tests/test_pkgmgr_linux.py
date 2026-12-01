@@ -211,13 +211,13 @@ def test_install_command_per_manager_is_quoted(manager, start):
 ])
 def test_toolchain_names_per_manager(manager, expected):
     [p] = deps.propose(reqs("cmake", "c-compiler", "pkg-config", "ninja"), "linux", manager=manager)
-    assert p.manager == manager and set(p.packages) == expected
+    assert p.manager == manager and set(p.names) == expected
 
 
 def test_pypi_base_per_manager():
     versioned = [Requirement(tool="cmake", min_version="3.31", source=Source.BUILD_FILE)]
     found = {p.manager: p for p in deps.propose(versioned, "linux", manager="pacman")}
-    assert found["pacman"].packages == ["python"] and found["pip"].packages == ["cmake>=3.31"]
+    assert found["pacman"].names == ["python"] and found["pip"].names == ["cmake>=3.31"]
 
 
 def test_linux_default_manager_is_apt():
@@ -228,7 +228,7 @@ def test_linux_default_manager_is_apt():
 def test_dnf_and_pacman_refuse_unsafe_names_too():
     for manager in ("dnf", "pacman"):
         found = {p.manager: p for p in deps.propose(reqs("libfoo", "x;id"), "linux", manager=manager)}
-        assert found[manager].packages == ["libfoo"] and found["report-only"].packages == ["x;id"]
+        assert found[manager].names == ["libfoo"] and found["report-only"].names == ["x;id"]
 
 
 @pytest.mark.parametrize("manager, installed, refused", [
@@ -238,8 +238,8 @@ def test_dnf_and_pacman_refuse_unsafe_names_too():
 ])
 def test_version_suffix_only_where_the_install_command_accepts_it(manager, installed, refused):
     found = {p.manager: p for p in deps.propose(reqs("zlib", "libfoo=1.2", "libbar>=2"), "linux", manager=manager)}
-    assert found[manager].packages == ["zlib", *installed]
-    assert found["report-only"].packages == refused
+    assert found[manager].names == ["zlib", *installed]
+    assert found["report-only"].names == refused
 
 
 @pytest.mark.parametrize("manager, words", [

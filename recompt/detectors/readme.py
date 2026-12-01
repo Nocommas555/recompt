@@ -244,7 +244,6 @@ def detect(copy: WorkingCopy, ctx: DetectContext) -> list[Finding]:
                     cwd=s.cwd,
                     source=Source.PROSE,
                     origin=origin(s),
-                    needs_confirm=True,
                 )
             )
     finding.notes += [refused_note(names, file) for file, names in refused.items() if names]

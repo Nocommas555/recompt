@@ -33,8 +33,8 @@ def test_existing_prose_launch_step_is_kept(tmp_path):
     prose = Finding(
         detector="readme",
         steps=[
-            Step(kind="setup", command="pip install .", source=Source.PROSE, needs_confirm=True),
-            Step(kind="launch", command="tool --serve", source=Source.PROSE, needs_confirm=True),
+            Step(kind="setup", command="pip install .", source=Source.PROSE),
+            Step(kind="launch", command="tool --serve", source=Source.PROSE),
         ],
     )
     plan = build_plan([prose], copy=copy, host_os="linux")

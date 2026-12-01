@@ -32,14 +32,14 @@ def run_version(cmd):
 @pytest.mark.parametrize("host", ["macos", "windows"])
 def test_host_present_tools_are_skipped_and_missing_proposed(host):
     proposals = propose(reqs(("cmake", "3.20"), ("ninja", None), ("git", None)), host, which=which, run_version=run_version)
-    proposed = {pkg for p in proposals for pkg in p.packages}
+    proposed = {pkg for p in proposals for pkg in p.names}
     assert proposed and all("cmake" not in pkg.lower() and "git" != pkg.lower() for pkg in proposed)
     assert any("ninja" in pkg.lower() for pkg in proposed)
 
 
 def test_host_tool_below_min_version_is_proposed():
     proposals = propose(reqs(("node", "20")), "macos", which=which, run_version=run_version)
-    assert [p.packages for p in proposals] == [["node"]]
+    assert [p.names for p in proposals] == [["node"]]
 
 
 def test_host_unknown_tool_is_report_only():

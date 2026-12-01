@@ -13,7 +13,9 @@ from recompt.models import (
     BuildPlan,
     DetectContext,
     InstallProposal,
+    ProposedPackage,
     Requirement,
+    ResolvedNeed,
     RunResult,
     Source,
     Step,
@@ -45,11 +47,12 @@ class RunOptions:
 
 
 class UI(Protocol):
+    interactive: bool
+
     def warn(self, msg: str) -> None: ...
     def notice(self, msg: str) -> None: ...
-    def show_plan(self, plan: BuildPlan, proposals: list[InstallProposal]) -> None: ...
-    def confirm_installs(self, proposals: list[InstallProposal]) -> bool: ...
-    def confirm_prose(self, steps: list[Step]) -> bool: ...
+    def show_plan(self, plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed] = ()) -> None: ...
+    def review(self, plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed]) -> bool: ...
     def choose(self, prompt: str, options: list[str]) -> str: ...
     def step_started(self, step: Step) -> None: ...
     def output(self, line: str) -> None: ...
@@ -67,6 +70,10 @@ class NoticingBackend:
 
 def _as_text(command) -> str:
     return command if isinstance(command, str) else shlex.join(command)
+
+
+def _requirement(pkg: ProposedPackage) -> Requirement:
+    return Requirement(tool=pkg.name, source=pkg.source, origin=pkg.origin)
 
 
 class Pipeline:
@@ -137,18 +144,10 @@ class Pipeline:
         proposals = self._proposals
         report = [pkg for p in proposals if p.manager == "report-only" for pkg in p.packages]
         if report:
-            self.result.missing = [Requirement(tool=t, source=Source.BUILD_FILE) for t in report]
+            self.result.missing = [_requirement(pkg) for pkg in report]
             self.ui.warn("Cannot be installed automatically, install them yourself if the build needs them: "
-                         + ", ".join(report))
-        installable = [p for p in proposals if p.manager != "report-only"]
-        if not installable:
-            return []
-        needs_consent = self.host_os != "linux" and not opts.yes
-        if needs_consent and not self.ui.confirm_installs(installable):
-            self.result.missing += [Requirement(tool=pkg, source=Source.BUILD_FILE) for p in installable for pkg in p.packages]
-            raise errors.DepsMissingError("Missing dependencies were not installed: "
-                                          + ", ".join(pkg for p in installable for pkg in p.packages))
-        return deps.install_steps(installable, approved=True)
+                         + ", ".join(pkg.name for pkg in report))
+        return deps.install_steps([p for p in proposals if p.manager != "report-only"], approved=True)
 
     def _check_host_libraries(self, runner, program: str, workdir: str) -> None:
         libraries = self.host_libraries()
@@ -192,19 +191,23 @@ class Pipeline:
             if unknown:
                 self.ui.warn(f"Not {adapter.name} packages in the build container, so not installed: "
                              + ", ".join(unknown))
-        added: list[str] = []
+        added: list[ProposedPackage] = []
         if plan.system_needs:
             resolved, warnings = self.resolve_needs(plan.system_needs, runner.capture, adapter)
             self.result.resolved_needs = resolved
             for warning in warnings:
                 self.ui.warn(warning)
-            added = [r.package for r in resolved if r.package and r.need.required]
+            added = [ProposedPackage(name=r.package, source=r.need.source, origin=r.need.origin)
+                     for r in resolved if r.package and r.need.required]
         proposals = [p for p in self._proposals if p.manager != adapter.name]
         own = [pkg for p in self._proposals if p.manager == adapter.name for pkg in p.packages]
-        packages = list(dict.fromkeys(pkg for pkg in own + added if pkg not in unknown))
+        packages: dict[str, ProposedPackage] = {}
+        for pkg in own + added:
+            if pkg.name not in unknown:
+                packages.setdefault(pkg.name, pkg)
         if packages:
-            command = install_step(adapter.install(packages), as_root=True, shell="sh")
-            proposals.insert(0, InstallProposal(manager=adapter.name, packages=packages, commands=[command]))
+            command = install_step(adapter.install(list(packages)), as_root=True, shell="sh")
+            proposals.insert(0, InstallProposal(manager=adapter.name, packages=list(packages.values()), commands=[command]))
         self._proposals = proposals
         return deps.install_steps([p for p in proposals if p.manager != "report-only"], approved=True)
 
@@ -216,7 +219,20 @@ class Pipeline:
         return DetectContext(host_os=self.host_os, llm=self.llm, distro=self.image.distro,
                              pkg_manager=self.image.manager)
 
+    def _review(self, plan: BuildPlan, opts: RunOptions) -> None:
+        resolved = self.result.resolved_needs
+        if opts.yes:
+            self.ui.show_plan(plan, self._proposals, resolved)
+            return
+        if self.ui.review(plan, self._proposals, resolved):
+            return
+        declined = [pkg for p in self._proposals if p.manager != "report-only" for pkg in p.packages]
+        self.result.missing += [_requirement(pkg) for pkg in declined]
+        raise errors.NoPlanError("The plan was not approved, so nothing was installed or built")
+
     def _run(self, opts: RunOptions) -> RunResult:
+        if not opts.preview and not opts.yes and not self.ui.interactive:
+            raise errors.NoPlanError("The plan needs your approval: run recompt in a terminal, or pass --yes to approve it")
         copy = self.resolve(opts.source, opts.ref)
         if copy.in_place:
             self.ui.warn(f"Building in place: build output is written into {copy.path}")
@@ -234,13 +250,9 @@ class Pipeline:
 
         skip_proposals = self.host_os == "linux" and opts.host_build
         self._proposals = [] if skip_proposals else self.propose(plan.requirements, self.host_os, manager=ctx.pkg_manager)
-        self.ui.show_plan(plan, self._proposals)
         if opts.preview:
+            self.ui.show_plan(plan, self._proposals)
             return self.result
-
-        prose = [s for s in plan.steps if s.needs_confirm and s.kind != "launch"]
-        if prose and not self.ui.confirm_prose(prose):
-            raise errors.NoPlanError("Steps taken from README text were not approved")
 
         install = self._dependencies(plan, opts)
         work = [s for s in plan.steps if s.kind in ("setup", "build")]
@@ -257,6 +269,7 @@ class Pipeline:
                 self.ui.warn(warning)
             if in_container and hasattr(runner, "capture"):
                 install = self._container_installs(plan, runner) or install
+            self._review(plan, opts)
             for step in install + work:
                 self.ui.step_started(step)
                 result = runner.run(step)

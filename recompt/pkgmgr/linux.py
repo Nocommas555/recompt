@@ -3,7 +3,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Callable
 
-from recompt.models import InstallProposal, Requirement
+from recompt.models import InstallProposal, ProposedPackage, Requirement
 from recompt.pkgmgr.names import is_safe_name, version_operator
 from recompt.pkgmgr.toolchains import GO_ARCHIVE, RUSTUP, TOOLCHAINS, TOOLS_VENV, install_step
 
@@ -83,51 +83,54 @@ def parse_name_lines(output: str) -> list[str]:
 
 
 def propose(requirements: list[Requirement], adapter: LinuxAdapter) -> list[InstallProposal]:
-    packages: list[str] = []
-    refused: list[str] = []
+    packages: list[ProposedPackage] = []
+    refused: list[ProposedPackage] = []
     special: dict[str, InstallProposal] = {}
 
-    def add(*names: str) -> None:
-        packages.extend(n for n in names if n not in packages)
+    def add(found: list[ProposedPackage], req: Requirement, *names: str) -> None:
+        found.extend(ProposedPackage.of(n, req) for n in names if n not in [p.name for p in found])
 
-    pypi: list[str] = []
+    pypi: list[ProposedPackage] = []
     for req in requirements:
         info = TOOLCHAINS.get(req.tool)
         if info is None and not adapter.accepts(req.tool):
-            if req.tool not in refused:
-                refused.append(req.tool)
+            add(refused, req, req.tool)
         elif info is None:
-            add(req.tool)
+            add(packages, req, req.tool)
         elif info.pypi and req.min_version:
-            add(*adapter.pypi_base)
-            pypi.append(f"{info.pypi}>={req.min_version}")
+            add(packages, req, *adapter.pypi_base)
+            add(pypi, req, f"{info.pypi}>={req.min_version}")
         elif info.installer == "package":
-            add(*info.names(adapter.name))
+            add(packages, req, *info.names(adapter.name))
         elif info.installer == "rustup":
             special["rustup"] = InstallProposal(
-                manager="rustup", packages=["rustup"], commands=[install_step(RUSTUP, as_root=True, shell="sh")]
+                manager="rustup", packages=[ProposedPackage.of("rustup", req)],
+                commands=[install_step(RUSTUP, as_root=True, shell="sh")],
             )
         elif info.installer == "go-archive":
             special["go-archive"] = InstallProposal(
-                manager="go-archive", packages=["go"], commands=[install_step(GO_ARCHIVE, as_root=True, shell="sh")]
+                manager="go-archive", packages=[ProposedPackage.of("go", req)],
+                commands=[install_step(GO_ARCHIVE, as_root=True, shell="sh")],
             )
         elif info.installer == "npm":
-            add(*TOOLCHAINS["node"].names(adapter.name))
+            add(packages, req, *TOOLCHAINS["node"].names(adapter.name))
             npm = special.setdefault("npm", InstallProposal(manager="npm"))
-            npm.packages.append(req.tool)
+            npm.packages.append(ProposedPackage.of(req.tool, req))
             npm.commands.append(install_step(["npm", "install", "-g", req.tool], as_root=True))
 
     proposals = []
     if packages:
+        names = [p.name for p in packages]
         proposals.append(
             InstallProposal(
                 manager=adapter.name,
                 packages=packages,
-                commands=[install_step(adapter.install(packages), as_root=True, shell="sh")],
+                commands=[install_step(adapter.install(names), as_root=True, shell="sh")],
             )
         )
     if pypi:
-        command = f"python3 -m venv {TOOLS_VENV} && {TOOLS_VENV}/bin/pip install {shlex.join(pypi)}"
+        specs = shlex.join(p.name for p in pypi)
+        command = f"python3 -m venv {TOOLS_VENV} && {TOOLS_VENV}/bin/pip install {specs}"
         proposals.append(
             InstallProposal(manager="pip", packages=pypi, commands=[install_step(command, as_root=True, shell="sh")])
         )

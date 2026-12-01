@@ -43,6 +43,10 @@ class ProposedPackage(BaseModel):
     source: Source
     origin: str = ""
 
+    @classmethod
+    def of(cls, name: str, req: "Requirement") -> "ProposedPackage":
+        return cls(name=name, source=req.source, origin=req.origin)
+
 
 class ResolvedNeed(BaseModel):
     need: SystemNeed
@@ -59,7 +63,6 @@ class Step(BaseModel):
     as_root: bool = False
     source: Source
     origin: str = ""
-    needs_confirm: bool = False
 
 
 class Target(BaseModel):
@@ -145,8 +148,12 @@ class BuildPlan(BaseModel):
 
 class InstallProposal(BaseModel):
     manager: Literal["apt", "dnf", "pacman", "brew", "winget", "rustup", "go-archive", "npm", "pip", "report-only"]
-    packages: list[str] = Field(default_factory=list)
+    packages: list[ProposedPackage] = Field(default_factory=list)
     commands: list[Step] = Field(default_factory=list)
+
+    @property
+    def names(self) -> list[str]:
+        return [p.name for p in self.packages]
 
 
 class HostLibrary(BaseModel):

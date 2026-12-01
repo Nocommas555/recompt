@@ -858,7 +858,7 @@
       heading rule, launch-step note, per-file refused names, manager
       case; 520 passed; live Ollama run keeps the README's apt package
       [live] (2026-12-01)
-  - [ ] 11.12 Write tests, then add the plan review: `UI.review(plan,
+  - [X] 11.12 Write tests, then add the plan review: `UI.review(plan,
     proposals, resolved) -> bool` and `UI.interactive` replace
     `confirm_installs` / `confirm_prose`; early exit 5 when not
     interactive and no `--yes` (except preview); order start -> base
@@ -875,6 +875,14 @@
     `test_planner_launch.py`, `test_report.py` and
     `tests/integration/test_llm_live.py`, which use `needs_confirm`)
     [verify: auto-test]
+    → `InstallProposal.packages` is now `list[ProposedPackage]` (deferred
+      here from 11.2) so the review shows each package's origin; with
+      `--yes` the plan is still printed at the review point; 530 passed
+      (2026-12-01)
+    → live: without a terminal, exit 5 before the source is read; in a
+      pseudo-terminal answering "n" after the container's base setup,
+      exit 5 with no plan step run and no container left [live]
+      (2026-12-01)
   - [ ] 11.13 Write tests, then add the configure loop
     (`configure_errors.py` and the pipeline): full configure output kept
     in a file; parsers for CMake ("Could NOT find", missing config

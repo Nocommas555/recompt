@@ -1,4 +1,15 @@
-from recompt.models import BuildPlan, InstallProposal, PlanNote, Requirement, RunResult, Source, Step
+from recompt.models import (
+    BuildPlan,
+    InstallProposal,
+    PlanNote,
+    ProposedPackage,
+    Requirement,
+    ResolvedNeed,
+    RunResult,
+    Source,
+    Step,
+    SystemNeed,
+)
 from recompt.report import RunLog, format_plan, format_result
 
 
@@ -16,19 +27,58 @@ PLAN = BuildPlan(
 )
 
 
+def pkg(name, source=Source.BUILD_FILE, origin="CMakeLists.txt"):
+    return ProposedPackage(name=name, source=source, origin=origin)
+
+
 def test_plan_shows_each_step_source_notes_and_installs():
-    text = format_plan(PLAN, [InstallProposal(manager="apt", packages=["cmake", "pkg-config"])])
+    text = format_plan(PLAN, [InstallProposal(manager="apt", packages=[pkg("cmake"), pkg("pkg-config")])])
     assert "cargo build --release" in text and "Cargo.toml" in text
-    assert "make docs" in text and "README.md" in text and "needs your OK" not in text
+    assert "make docs" in text and "README.md" in text
     assert "ignored 2 step(s) from ci" in text
     assert "8080" in text
-    assert "apt: cmake pkg-config" in text
+    assert "apt:" in text and "cmake" in text and "pkg-config" in text
 
 
-def test_prose_steps_are_marked_in_plan():
-    plan = PLAN.model_copy(deep=True)
-    plan.steps[1].needs_confirm = True
-    assert "needs your OK" in format_plan(plan, [])
+def lines_with(text, word):
+    return [line for line in text.splitlines() if word in line]
+
+
+def test_prose_items_are_marked_as_read_by_the_llm():
+    proposals = [InstallProposal(manager="apt", packages=[pkg("cmake"), pkg("qttools5-dev", Source.PROSE, "README.md")])]
+    text = format_plan(PLAN, proposals)
+    [step] = lines_with(text, "make docs")
+    assert "LLM" in step
+    [prose_pkg] = lines_with(text, "qttools5-dev")
+    assert "README.md" in prose_pkg and "LLM" in prose_pkg
+    [build_pkg] = lines_with(text, "cmake")
+    assert "CMakeLists.txt" in build_pkg and "LLM" not in build_pkg
+
+
+def test_system_needs_show_picks_alternatives_rules_unresolved_and_optional():
+    udev = SystemNeed(kind="header", name="libudev.h", origin="CMakeLists.txt")
+    sdl = SystemNeed(kind="pkgconfig", name="sdl2", required=False, origin="CMakeLists.txt")
+    zip_need = SystemNeed(kind="tool", name="zipcmp", origin="CMakeLists.txt")
+    resolved = [
+        ResolvedNeed(need=udev, package="systemd-devel", candidates=["libudev-devel"], rule="shortest name"),
+        ResolvedNeed(need=sdl, rule="optional, not searched"),
+        ResolvedNeed(need=zip_need, rule="no package found"),
+    ]
+    text = format_plan(PLAN, [], resolved)
+    [pick] = lines_with(text, "libudev.h")
+    assert "systemd-devel" in pick and "libudev-devel" in pick and "shortest name" in pick
+    [optional] = lines_with(text, "sdl2")
+    assert "optional" in optional
+    [missing] = lines_with(text, "zipcmp")
+    assert "no package" in missing
+
+
+def test_refused_and_report_only_packages_and_hints_are_shown():
+    plan = PLAN.model_copy(update={"notes": [PlanNote(kind="hint", message="Packages for apt, not installed: libfoo-dev")]})
+    report = InstallProposal(manager="report-only", packages=[pkg("x;id", Source.CI, "ci.yml")])
+    text = format_plan(plan, [report])
+    assert "x;id" in text and "not installed" in text.lower()
+    assert "Packages for apt" in text
 
 
 def test_result_ok_program_and_launch():
@@ -46,6 +96,12 @@ def test_result_failure_shows_step_output_and_missing():
     )
     text = format_result(result)
     assert "make" in text and "no input files" in text and "libfoo" in text and "/logs/run.log" in text
+
+
+def test_declined_plan_result_lists_the_packages_that_would_have_been_installed():
+    result = RunResult(status="no_plan", missing=[Requirement(tool="libfoo-dev", source=Source.BUILD_FILE)])
+    text = format_result(result)
+    assert "would have been installed" in text.lower() and "libfoo-dev" in text
 
 
 def test_log_has_every_command_and_no_credentials(tmp_path):

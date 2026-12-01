@@ -1,12 +1,13 @@
 import pytest
 
 from recompt.collect import Collected
-from recompt.errors import BuildFailedError, CancelledError, DepsMissingError, NoPlanError, StepTimeoutError
+from recompt.errors import BuildFailedError, CancelledError, NoPlanError, StepTimeoutError
 from recompt.models import (
     BuildPlan,
     Finding,
     HostLibrary,
     InstallProposal,
+    ProposedPackage,
     Requirement,
     ResolvedNeed,
     Source,
@@ -26,9 +27,9 @@ def st(kind, cmd, **kw):
 
 
 class FakeUI:
-    def __init__(self, installs=True, prose=True, choice=None):
-        self.events, self.installs, self.prose, self.choice = [], installs, prose, choice
-        self.warnings, self.notices = [], []
+    def __init__(self, approve=True, choice=None, interactive=True):
+        self.events, self.approve, self.choice, self.interactive = [], approve, choice, interactive
+        self.warnings, self.notices, self.reviewed = [], [], None
 
     def warn(self, msg):
         self.warnings.append(msg)
@@ -36,16 +37,14 @@ class FakeUI:
     def notice(self, msg):
         self.notices.append(msg)
 
-    def show_plan(self, plan, proposals):
+    def show_plan(self, plan, proposals, resolved=()):
         self.events.append("show_plan")
+        self.reviewed = (plan, list(proposals), list(resolved))
 
-    def confirm_installs(self, proposals):
-        self.events.append("confirm_installs")
-        return self.installs
-
-    def confirm_prose(self, steps):
-        self.events.append("confirm_prose")
-        return self.prose
+    def review(self, plan, proposals, resolved):
+        self.events.append("review")
+        self.reviewed = (plan, list(proposals), list(resolved))
+        return self.approve
 
     def choose(self, prompt, options):
         self.events.append("choose")
@@ -96,7 +95,11 @@ COMPILED = BuildPlan(
     requirements=[Requirement(tool="cargo", source=Source.BUILD_FILE)],
     targets=[Target(name="tool", expected_path="target/release/tool")],
 )
-INSTALL = InstallProposal(manager="apt", packages=["x"], commands=[st("install", "apt-get install -y x", as_root=True)])
+def pkgs(*names, source=Source.BUILD_FILE):
+    return [ProposedPackage(name=n, source=source, origin="Cargo.toml") for n in names]
+
+
+INSTALL = InstallProposal(manager="apt", packages=pkgs("x"), commands=[st("install", "apt-get install -y x", as_root=True)])
 
 
 FEDORA = image_for({"ID": "fedora", "VERSION_ID": "41"})
@@ -157,13 +160,13 @@ def make_with_host_check(ui, missing, **kw):
     return p, runner, checked
 
 
-def test_stage_order_on_linux_and_installs_not_prompted():
+def test_stage_order_reviews_the_plan_after_start_and_before_any_step():
     ui = FakeUI()
     p, runner, _ = make(ui)
     result = p.run(opts())
     assert ui.events == [
-        "resolve", "detect", "plan", "propose", "show_plan",
-        "make_runner", "start", "run:install", "run:build", "collect", "stop",
+        "resolve", "detect", "plan", "propose",
+        "make_runner", "start", "review", "run:install", "run:build", "collect", "stop",
     ]
     assert [s.command for s in runner.ran] == ["apt-get install -y x", ["cargo", "build", "--release"]]
     assert result.status == "ok" and result.program_path == "/w/target/release/tool"
@@ -214,40 +217,62 @@ def test_preview_stops_after_plan_without_runner():
     assert made == [] and result.status == "ok"
 
 
-def test_host_installs_need_confirmation_before_runner_starts():
+@pytest.mark.parametrize("host_os", ["linux", "macos", "windows"])
+def test_host_installs_are_covered_by_the_one_review(host_os):
     ui = FakeUI()
-    p, _, _ = make(ui, host_os="macos")
+    p, runner, _ = make(ui, host_os=host_os, choice=FEDORA if host_os == "linux" else None)
     p.run(opts())
-    assert ui.events.index("confirm_installs") < ui.events.index("make_runner") < ui.events.index("start")
-
-
-def test_yes_skips_install_confirmation():
-    ui = FakeUI()
-    p, runner, _ = make(ui, host_os="windows")
-    p.run(opts(yes=True))
-    assert "confirm_installs" not in ui.events
+    assert ui.events.count("review") == 1
+    assert ui.events.index("start") < ui.events.index("review") < ui.events.index("run:install")
     assert runner.ran[0].command == "apt-get install -y x"
 
 
-def test_declined_installs_stop_before_anything_runs():
-    ui = FakeUI(installs=False)
-    p, runner, made = make(ui, host_os="macos")
-    with pytest.raises(DepsMissingError) as exc:
+def test_yes_approves_without_asking_and_still_shows_the_plan():
+    ui = FakeUI(approve=False, interactive=False)
+    p, runner, _ = make(ui, host_os="windows", choice=None)
+    result = p.run(opts(yes=True))
+    assert "review" not in ui.events and "show_plan" in ui.events
+    assert ui.events.index("start") < ui.events.index("show_plan") < ui.events.index("run:install")
+    assert runner.ran[0].command == "apt-get install -y x"
+    assert result.prompts_asked == 0
+
+
+def test_declined_review_stops_with_exit_5_runs_no_plan_step_and_removes_the_container():
+    ui = FakeUI(approve=False)
+    p, runner, _ = make(ui)
+    with pytest.raises(NoPlanError) as exc:
         p.run(opts())
-    assert made == [] and runner.ran == []
-    assert exc.value.result.status == "deps_missing"
+    assert runner.ran == []
+    assert ui.events[-2:] == ["review", "stop"]
+    assert exc.value.exit_code == 5 and exc.value.result.status == "no_plan"
     assert [r.tool for r in exc.value.result.missing] == ["x"]
+    assert exc.value.result.prompts_asked == 0
+
+
+def test_no_terminal_and_no_yes_stops_with_exit_5_before_anything_runs():
+    ui = FakeUI(interactive=False)
+    p, _, made = make(ui)
+    with pytest.raises(NoPlanError) as exc:
+        p.run(opts())
+    assert ui.events == [] and made == []
+    assert "--yes" in exc.value.message
+
+
+def test_preview_without_a_terminal_still_shows_the_plan():
+    ui = FakeUI(interactive=False)
+    p, _, made = make(ui)
+    result = p.run(opts(preview=True))
+    assert ui.events[-1] == "show_plan" and made == [] and result.status == "ok"
 
 
 def test_report_only_is_warned_and_run_continues():
     ui = FakeUI()
-    report = InstallProposal(manager="report-only", packages=["libfoo"])
-    p, _, _ = make(ui, host_os="macos", proposals=(report,))
+    report = InstallProposal(manager="report-only", packages=pkgs("libfoo"))
+    p, _, _ = make(ui, host_os="macos", proposals=(report,), choice=None)
     result = p.run(opts())
     assert result.status == "ok"
     assert any("libfoo" in w for w in ui.warnings)
     assert [r.tool for r in result.missing] == ["libfoo"]
-    assert "confirm_installs" not in ui.events
 
 
 def test_build_failure_records_failed_step_and_stops_runner():
@@ -289,15 +314,18 @@ def test_several_found_programs_ask_which():
     assert result.program_path == "/w/bin/b" and result.prompts_asked == 1
 
 
-def test_prose_steps_need_confirmation_and_refusal_is_no_plan():
-    plan = BuildPlan(project_kind="compiled", steps=[st("build", "make", source=Source.PROSE, needs_confirm=True)])
-    p, _, _ = make(FakeUI(), plan=plan, proposals=())
+def test_prose_steps_are_reviewed_with_the_rest_of_the_plan():
+    plan = BuildPlan(project_kind="compiled", steps=[st("build", "make", source=Source.PROSE)])
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=plan, proposals=())
     p.run(opts())
-    ui = FakeUI(prose=False)
-    p, _, made = make(ui, plan=plan, proposals=())
+    assert ui.events.count("review") == 1 and [s.command for s in runner.ran] == ["make"]
+    assert ui.reviewed[0].steps[0].source == Source.PROSE
+    ui = FakeUI(approve=False)
+    p, runner, made = make(ui, plan=plan, proposals=())
     with pytest.raises(NoPlanError):
         p.run(opts())
-    assert made == []
+    assert runner.ran == []
 
 
 def test_local_folder_warns_output_written_in_place():
@@ -448,7 +476,7 @@ def test_container_run_resolves_needs_after_start_and_installs_the_required_pack
     reqs = [Requirement(tool="cargo", source=Source.BUILD_FILE),
             Requirement(tool="libx11-devel", source=Source.CI, manager="dnf"),
             Requirement(tool="bogus-devel", source=Source.CI, manager="dnf")]
-    proposal = InstallProposal(manager="dnf", packages=["gcc", "libx11-devel", "bogus-devel"],
+    proposal = InstallProposal(manager="dnf", packages=pkgs("gcc", "libx11-devel", "bogus-devel"),
                                commands=[st("install", "dnf install old", as_root=True)])
     resolved = [ResolvedNeed(need=UDEV, package="systemd-devel", rule="only candidate"),
                 ResolvedNeed(need=SDL, rule="optional, not searched")]
@@ -461,6 +489,23 @@ def test_container_run_resolves_needs_after_start_and_installs_the_required_pack
     assert result.status == "ok" and result.resolved_needs == resolved
     assert any("bogus-devel" in w and "dnf" in w for w in ui.warnings)
     assert any("No package found" in w for w in ui.warnings)
+    assert ui.events.index("review") < ui.events.index("run:install")
+    _, proposals, reviewed_needs = ui.reviewed
+    assert reviewed_needs == resolved
+    [dnf_proposal] = [pr for pr in proposals if pr.manager == "dnf"]
+    by_name = {pkg.name: pkg for pkg in dnf_proposal.packages}
+    assert set(by_name) == {"gcc", "libx11-devel", "systemd-devel"}
+    assert (by_name["systemd-devel"].source, by_name["systemd-devel"].origin) == (Source.BUILD_FILE, "CMakeLists.txt")
+
+
+def test_declined_review_lists_the_resolved_packages_as_not_installed():
+    ui = FakeUI(approve=False)
+    resolved = [ResolvedNeed(need=UDEV, package="systemd-devel", rule="only candidate")]
+    p, runner, _ = make_resolving(ui, [Requirement(tool="cargo", source=Source.BUILD_FILE)], (INSTALL,), resolved)
+    with pytest.raises(NoPlanError) as exc:
+        p.run(opts())
+    assert runner.ran == []
+    assert {r.tool for r in exc.value.result.missing} == {"x", "systemd-devel"}
 
 
 def test_unknown_requirement_names_become_needs_and_are_not_proposed_as_packages():

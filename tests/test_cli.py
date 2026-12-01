@@ -6,7 +6,7 @@ import pytest
 
 from recompt import errors
 from recompt.cli import TerminalUI, main, parse_args
-from recompt.models import InstallProposal, RunResult, Source, Step
+from recompt.models import BuildPlan, InstallProposal, ProposedPackage, RunResult, Source, Step
 
 
 def ui(tty=True, answers=()):
@@ -16,36 +16,31 @@ def ui(tty=True, answers=()):
     return t, out, err
 
 
-PROSE = [Step(kind="build", command="make", source=Source.PROSE, needs_confirm=True, origin="README.md")]
-APT = [InstallProposal(manager="brew", packages=["cmake"])]
+PLAN = BuildPlan(project_kind="compiled", steps=[Step(kind="build", command="make", source=Source.PROSE, origin="README.md")])
+BREW = [InstallProposal(manager="brew", packages=[ProposedPackage(name="cmake", source=Source.BUILD_FILE, origin="x")])]
 
 
-def test_prose_needs_interactive_yes():
-    t, out, _ = ui(answers=["y"])
-    assert t.confirm_prose(PROSE) is True
-    assert "make" in out.getvalue()
-    t, _, _ = ui(answers=["n"])
-    assert t.confirm_prose(PROSE) is False
-
-
-def test_prose_refused_without_terminal():
-    t, _, err = ui(tty=False)
-    assert t.confirm_prose(PROSE) is False
-    assert "terminal" in err.getvalue()
-
-
-def test_install_confirmation_and_default_no():
+def test_review_shows_the_whole_plan_and_asks_once_default_no():
     t, out, _ = ui(answers=[""])
-    assert t.confirm_installs(APT) is False
-    assert "cmake" in out.getvalue()
+    assert t.review(PLAN, BREW, []) is False
+    text = out.getvalue()
+    assert "make" in text and "cmake" in text and "LLM" in text
     t, _, _ = ui(answers=["yes"])
-    assert t.confirm_installs(APT) is True
+    assert t.review(PLAN, BREW, []) is True
 
 
-def test_installs_refused_without_terminal():
+def test_review_without_a_terminal_is_declined():
     t, _, err = ui(tty=False)
-    assert t.confirm_installs(APT) is False
+    assert t.interactive is False
+    assert t.review(PLAN, BREW, []) is False
     assert "--yes" in err.getvalue()
+    assert ui(tty=True)[0].interactive is True
+
+
+def test_yes_help_says_it_approves_the_plan_review(capsys):
+    with pytest.raises(SystemExit):
+        parse_args(["--help"])
+    assert "approve the plan review" in " ".join(capsys.readouterr().out.split())
 
 
 def test_choose_by_number_and_first_without_terminal():
