@@ -532,3 +532,268 @@ def test_host_build_and_runners_without_capture_do_not_resolve():
     p2.run(opts())
     assert "needs" not in seen and "checked" not in seen2 and "needs" not in seen2
     assert [s.command for s in runner2.ran if s.kind == "install"] == ["apt-get install -y x"]
+
+
+CONFIGURE = st("build", ["cmake", "-S", ".", "-B", "build"])
+CMAKE_BUILD = st("build", ["cmake", "--build", "build"])
+MISSING = {
+    "zlib": "CMake Error at CMakeLists.txt:3 (find_package):\n  Could NOT find ZLIB (missing: ZLIB_LIBRARY ZLIB_INCLUDE_DIR)",
+    "sdl2": "--   Package 'sdl2', required by 'virtual:world', not found",
+    "udev": 'meson.build:2:0: ERROR: Dependency "libudev" not found, tried pkgconfig and cmake',
+    "png": "  Could NOT find PNG (missing: PNG_LIBRARY PNG_PNG_INCLUDE_DIR)",
+}
+PACKAGES = {"zlib": "zlib1g-dev", "sdl2": "libsdl2-dev", "libudev": "libudev-dev", "png": "libpng-dev"}
+
+
+class ConfigureRunner(FakeRunner):
+    """Plays one scripted (exit code, output) per configure attempt through on_output."""
+
+    def __init__(self, events, attempts, on_output):
+        super().__init__(events)
+        self.attempts, self.on_output, self.configures = list(attempts), on_output, 0
+        self.capture = lambda argv, **kwargs: None
+
+    def run(self, step):
+        if step.command != CONFIGURE.command:
+            return super().run(step)
+        self.ran.append(step)
+        self.events.append("run:configure")
+        self.configures += 1
+        code, text = self.attempts.pop(0) if self.attempts else (0, "-- Configuring done")
+        for line in text.splitlines():
+            self.on_output(line)
+        return StepResult(step=step, exit_code=code, output_tail=text[-200:])
+
+
+def make_configuring(ui, attempts, packages=PACKAGES, host_os="linux"):
+    plan = BuildPlan(project_kind="compiled", steps=[CONFIGURE, CMAKE_BUILD])
+    p, _, _ = make(ui, plan=plan, proposals=(), host_os=host_os, choice=FEDORA if host_os == "linux" else None)
+    holder, searched = {}, []
+
+    def make_runner(**kw):
+        ui.events.append("make_runner")
+        holder["runner"] = ConfigureRunner(ui.events, attempts, kw["on_output"])
+        if host_os != "linux":
+            del holder["runner"].capture
+        return holder["runner"]
+
+    def resolve_needs(needs, capture, adapter):
+        searched.append([(n.kind, n.name, n.source) for n in needs])
+        found = []
+        for need in needs:
+            package = next((pkg for key, pkg in packages.items() if key in need.name.lower()), None)
+            found.append(ResolvedNeed(need=need, package=package, rule="test rule" if package else "no package found"))
+        return found, []
+
+    p.make_runner, p.resolve_needs = make_runner, resolve_needs
+    p.host_check = lambda *args: ([], [])
+    return p, holder, searched
+
+
+def installs(runner):
+    return [s.command for s in runner.ran if s.kind == "install"]
+
+
+def test_failed_configure_is_read_resolved_reviewed_installed_and_run_again():
+    ui = FakeUI()
+    p, holder, searched = make_configuring(ui, [(1, MISSING["zlib"])])
+    result = p.run(opts())
+    runner = holder["runner"]
+    assert searched == [[("pkgconfig", "zlib", Source.CONFIGURE)]]
+    assert installs(runner) == [dnf.ADAPTER.install(["zlib1g-dev"])]
+    assert runner.configures == 2 and runner.ran[-1].command == CMAKE_BUILD.command
+    assert ui.events.count("review") == 2
+    second_plan, proposals, resolved = ui.reviewed
+    assert [s.command for s in second_plan.steps] == [CONFIGURE.command]
+    assert [pkg.name for pr in proposals for pkg in pr.packages] == ["zlib1g-dev"]
+    assert [pkg.source for pr in proposals for pkg in pr.packages] == [Source.CONFIGURE]
+    assert [r.package for r in resolved] == ["zlib1g-dev"]
+    assert result.status == "ok" and result.configure_rounds == [["zlib1g-dev"]]
+    assert result.prompts_asked == 0
+
+
+def test_yes_approves_the_second_review():
+    ui = FakeUI(approve=False, interactive=False)
+    p, holder, _ = make_configuring(ui, [(1, MISSING["sdl2"])])
+    result = p.run(opts(yes=True))
+    assert "review" not in ui.events and result.status == "ok"
+    assert installs(holder["runner"]) == [dnf.ADAPTER.install(["libsdl2-dev"])]
+
+
+def test_declined_second_review_keeps_the_configure_failure_as_exit_1():
+    ui = FakeUI()
+    p, holder, _ = make_configuring(ui, [(1, MISSING["zlib"])])
+    ui.approve = True
+
+    def review(plan, proposals, resolved):
+        ui.events.append("review")
+        return ui.events.count("review") == 1
+
+    ui.review = review
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    assert exc.value.exit_code == 1
+    assert installs(holder["runner"]) == [] and holder["runner"].configures == 1
+    assert exc.value.result.failed_step.command == CONFIGURE.command
+    assert [r.tool for r in exc.value.result.missing] == ["zlib1g-dev"]
+
+
+def test_at_most_three_rounds():
+    ui = FakeUI()
+    attempts = [(1, MISSING[key]) for key in ("zlib", "sdl2", "udev", "png")]
+    p, holder, _ = make_configuring(ui, attempts)
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    assert holder["runner"].configures == 4
+    assert len(installs(holder["runner"])) == 3
+    assert exc.value.result.configure_rounds == [["zlib1g-dev"], ["libsdl2-dev"], ["libudev-dev"]]
+
+
+def test_a_round_that_finds_nothing_new_ends_the_loop():
+    ui = FakeUI()
+    p, holder, searched = make_configuring(ui, [(1, MISSING["zlib"]), (1, MISSING["zlib"])])
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert holder["runner"].configures == 2 and len(searched) == 1
+
+
+def test_needs_without_a_package_end_the_loop_without_a_review():
+    ui = FakeUI()
+    p, holder, searched = make_configuring(ui, [(1, MISSING["zlib"])], packages={})
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert len(searched) == 1 and ui.events.count("review") == 1 and installs(holder["runner"]) == []
+
+
+def test_a_failed_non_configure_step_does_not_start_the_loop():
+    ui = FakeUI()
+    p, holder, searched = make_configuring(ui, [])
+    original = ConfigureRunner.run
+
+    def failing_build(self, step):
+        if step.command == CMAKE_BUILD.command:
+            self.on_output(MISSING["zlib"])
+            return StepResult(step=step, exit_code=2, output_tail="x")
+        return original(self, step)
+
+    ConfigureRunner.run = failing_build
+    try:
+        with pytest.raises(BuildFailedError):
+            p.run(opts())
+    finally:
+        ConfigureRunner.run = original
+    assert searched == []
+
+
+def test_host_runs_have_no_configure_loop():
+    ui = FakeUI()
+    p, holder, searched = make_configuring(ui, [(1, MISSING["zlib"])], host_os="macos")
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert searched == [] and holder["runner"].configures == 1
+
+
+class Captured:
+    def __init__(self, returncode=0, stdout=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
+
+
+def probing(runner, version="cmake version 3.28.3", recorded=()):
+    """Makes the runner's capture answer like a container with CMake and the probe."""
+    runner.captured, recorded = [], list(recorded)
+
+    def capture(argv, **kwargs):
+        runner.captured.append(argv)
+        runner.events.append("capture:" + argv[0])
+        if argv[:2] == ["cmake", "--version"]:
+            return Captured(0, version)
+        if argv[0] == "cat":
+            return Captured(0, recorded.pop(0) if recorded else "")
+        return Captured(0, "")
+
+    runner.capture = capture
+
+
+def make_probing(ui, attempts, recorded, version="cmake version 3.28.3", plan_needs=()):
+    p, holder, searched = make_configuring(ui, attempts)
+    plan = BuildPlan(project_kind="compiled", steps=[CONFIGURE, CMAKE_BUILD], system_needs=list(plan_needs))
+    p.build_plan = lambda findings, **kw: plan.model_copy(deep=True)
+    original = p.make_runner
+
+    def make_runner(**kw):
+        runner = original(**kw)
+        probing(runner, version, recorded)
+        return runner
+
+    p.make_runner = make_runner
+    return p, holder, searched
+
+
+def test_cmake_probe_runs_before_the_first_configure_and_its_needs_are_installed_first():
+    ui = FakeUI()
+    p, holder, searched = make_probing(ui, [], ["ZLIB;REQUIRED\nPNG;REQUIRED"])
+    result = p.run(opts())
+    runner = holder["runner"]
+    probe = next(argv for argv in runner.captured if "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/opt/recompt/probe.cmake" in argv)
+    assert probe[:5] == ["cmake", "-S", ".", "-B", "/tmp/recompt-probe"]
+    assert searched[0] == [("pkgconfig", "zlib", Source.CONFIGURE), ("pkgconfig", "png", Source.CONFIGURE)]
+    assert installs(runner) == [dnf.ADAPTER.install(["zlib1g-dev", "libpng-dev"])]
+    assert ui.events.index("capture:cmake") < ui.events.index("run:install") < ui.events.index("run:configure")
+    assert runner.configures == 1 and result.configure_rounds == [["zlib1g-dev", "libpng-dev"]]
+
+
+def test_probe_runs_again_before_each_rerun_and_finds_what_an_early_stop_hid():
+    ui = FakeUI()
+    p, holder, searched = make_probing(ui, [(1, MISSING["sdl2"])], ["ZLIB;REQUIRED", "ZLIB;REQUIRED\nPNG;REQUIRED"])
+    p.run(opts())
+    assert searched == [
+        [("pkgconfig", "zlib", Source.CONFIGURE)],
+        [("pkgconfig", "png", Source.CONFIGURE), ("pkgconfig", "sdl2", Source.CONFIGURE)],
+    ]
+    assert holder["runner"].configures == 2
+
+
+def test_needs_the_plan_already_had_are_not_searched_again():
+    ui = FakeUI()
+    known = SystemNeed(kind="pkgconfig", name="zlib", origin="CMakeLists.txt")
+    p, _, searched = make_probing(ui, [], ["ZLIB;REQUIRED"], plan_needs=[known])
+    p.resolve_needs_calls = searched
+    p.run(opts())
+    assert [n for call in searched for n in call if n[1] == "zlib" and n[2] == Source.CONFIGURE] == []
+
+
+def test_old_cmake_skips_the_probe_with_a_notice():
+    ui = FakeUI()
+    p, holder, searched = make_probing(ui, [], ["ZLIB;REQUIRED"], version="cmake version 3.22.1")
+    p.run(opts())
+    assert not any("-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/opt/recompt/probe.cmake" in a for a in holder["runner"].captured)
+    assert any("3.24" in n for n in ui.notices)
+    assert searched == []
+
+
+def test_shell_script_configure_steps_are_not_probed():
+    ui = FakeUI()
+    p, holder, _ = make_probing(ui, [], ["ZLIB;REQUIRED"])
+    script = st("build", "mkdir -p build && cmake -S . -B build")
+    p.build_plan = lambda findings, **kw: BuildPlan(project_kind="compiled", steps=[script])
+    p.run(opts())
+    assert not any(a[:1] == ["cmake"] and "-S" in a for a in holder["runner"].captured)
+
+
+@pytest.mark.parametrize("command", [
+    ["cmake", "-S", ".", "-B", "build", "-G", "Ninja"],
+    "mkdir build && cd build\ncmake .. -B . -DX=1",
+    ["meson", "setup", "build"],
+    "./configure --prefix=/usr",
+])
+def test_configure_steps_are_recognised(command):
+    from recompt.pipeline import is_configure
+
+    assert is_configure(st("build", command))
+
+
+@pytest.mark.parametrize("command", [["cmake", "--build", "build"], ["make", "-j4"], "ninja -C build"])
+def test_other_steps_are_not_configure_steps(command):
+    from recompt.pipeline import is_configure
+
+    assert not is_configure(st("build", command))

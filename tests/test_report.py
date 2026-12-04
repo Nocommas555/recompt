@@ -98,6 +98,12 @@ def test_result_failure_shows_step_output_and_missing():
     assert "make" in text and "no input files" in text and "libfoo" in text and "/logs/run.log" in text
 
 
+def test_configure_rounds_are_listed_in_the_result():
+    result = RunResult(status="ok", program_path="/w/t", configure_rounds=[["zlib1g-dev"], ["libsdl2-dev", "libpng-dev"]])
+    text = format_result(result)
+    assert "round 1: zlib1g-dev" in text and "round 2: libsdl2-dev, libpng-dev" in text
+
+
 def test_declined_plan_result_lists_the_packages_that_would_have_been_installed():
     result = RunResult(status="no_plan", missing=[Requirement(tool="libfoo-dev", source=Source.BUILD_FILE)])
     text = format_result(result)

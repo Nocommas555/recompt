@@ -482,8 +482,18 @@ infrastructure with fakes. Only `cli` prompts or exits.
      SET_DEPENDENCY_PROVIDER … SUPPORTED_METHODS FIND_PACKAGE)`) whose
      macro writes each `find_package()` call's arguments, already
      expanded by CMake, to `/tmp/recompt-probe/find_package.txt`, then
-     calls `find_package(<args without REQUIRED> BYPASS_PROVIDER)` so a
-     missing package does not stop the run. `if()` conditions are
+     calls `find_package(<args without REQUIRED> QUIET BYPASS_PROVIDER)`
+     and, when that finds nothing, sets `<Pkg>_FOUND` to true. Without
+     that last step CMake falls back to its built-in `find_package`
+     after the provider returns, and a missing `REQUIRED` package stops
+     the probe (CMake `cmake_language` docs, "Provider commands",
+     checked via Context7 2026-12-01); with it, a CMake 3.28 run
+     recorded a missing `REQUIRED` ZLIB, `Qt6;REQUIRED;COMPONENTS;
+     Charts;Widgets` from a variable and a later optional `PNG`, and
+     reached the end of configure (2026-12-01). The pretend `_FOUND`
+     only affects the scratch probe folder. The probe runs only for a
+     `cmake -S` step in list form (from a build file); CI shell scripts
+     are not rewritten. `if()` conditions are
      evaluated by CMake, so only calls the build reaches are recorded.
      Each recorded call becomes needs by the same rules as static
      `find_package` reading (own Find module, `cmake-config` per
@@ -499,11 +509,25 @@ infrastructure with fakes. Only `cli` prompts or exits.
      X11, so Qt6 was not reached. The probe therefore runs again in each
      configure-loop round after new packages are installed, and the
      calls recorded just before the stop (here `X11`) are needs of that
-     round.
-   - Applies to the plan's configure step: `cmake -S`/`-B`, `meson
-     setup`, `./configure`. When it fails, its full output (captured
-     to a file, not only the 40-line tail) is read for missing
-     dependencies:
+     round. In a full recompt run (2026-12-04) Eglantine's CI install
+     line already brought X11 and Qt Charts, so the first probe pass
+     reached Qt6 and one round sufficed; a configure failure caused by
+     `Could NOT find` on a tool module (PkgConfig, Git, Doxygen, Perl,
+     Gettext, Python) becomes a `tool` need for its program.
+   - Applies to the plan's configure step: `cmake -S`/`-B` (or
+     `cmake ..`), `meson setup`, `./configure`, also as a line of a
+     shell-script step. When it fails, its full output (kept in memory
+     for that attempt from the runner's output callback, not only the
+     40-line tail) is read for missing dependencies. Each round's needs
+     are the probe's new needs plus the parsed ones; needs already in
+     the plan or seen in an earlier round are skipped, and only
+     required needs are installed. Parsed and probed needs carry
+     `Source.CONFIGURE` with origin "configure output" or "CMake
+     probe". Recorded logs from CMake 3.28, Meson 1.3 and Autoconf 2.71
+     (`tests/fixtures/configure/`) showed that pkgconf prints
+     `Package '<m>', required by 'virtual:world', not found` for both
+     CMake and autotools; older pkg-config prints `No package '<m>'
+     found`. Both are read:
      - CMake: `Could NOT find <Name> (missing: <VARS>)` -> the
        variables' `find_path`/`find_library` names when the project's
        Find module is known, else a `cmake-config` and `.pc` guess for
@@ -517,12 +541,16 @@ infrastructure with fakes. Only `cli` prompts or exits.
    - The new needs go through the resolver. If it finds packages that
      are not installed yet, the run pauses for a **second review**
      showing only those packages, their source ("configure output")
-     and the choice rule; `--yes` approves it. Approved -> install,
+     and the choice rule; `--yes` approves it (the review is printed
+     anyway). It is the same `UI.review` call with a plan holding only
+     the configure step. Approved -> install,
      then run the configure step again. Declined -> the build failure
      stands (exit 1).
    - At most 3 rounds, and a round that finds no new package ends the
      loop; the run then fails with the configure step's error as
-     today. Each round is listed in the log and the final report.
+     today. Each round is listed in the log and the final report
+     (`RunResult.configure_rounds`: the packages installed per round).
+     Host runs (macOS, Windows, `--host-build`) have no loop.
 
 7. **Runners** (`recompt/runners/`) — interface: `start()`,
    `run(step) -> StepResult`, `kill()`, `stop()`. The working copy is

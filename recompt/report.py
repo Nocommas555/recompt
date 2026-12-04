@@ -77,6 +77,9 @@ def format_result(result: RunResult) -> str:
             lines += ["Last output:", *[f"  {line}" for line in result.error_output.splitlines()]]
         if result.completed_steps:
             lines.append(f"Completed steps: {len(result.completed_steps)}")
+    if result.configure_rounds:
+        lines.append("Installed after configure errors:")
+        lines += [f"  round {n}: {', '.join(names)}" for n, names in enumerate(result.configure_rounds, 1)]
     if result.missing:
         label = "Would have been installed" if result.status == "no_plan" else "Missing"
         lines.append(f"{label}: " + ", ".join(r.tool for r in result.missing))

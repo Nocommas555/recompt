@@ -1,0 +1,16 @@
+-- The C compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Found ZLIB: /usr/lib/x86_64-linux-gnu/libz.so (found version "1.3")
+CMake Error at /opt/recompt/tools/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/FindPackageHandleStandardArgs.cmake:290 (message):
+  Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE)
+Call Stack (most recent call first):
+  /opt/recompt/tools/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/FindPackageHandleStandardArgs.cmake:654 (_FPHSA_FAILURE_MESSAGE)
+  /opt/recompt/tools/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/FindPkgConfig.cmake:562 (find_package_handle_standard_args)
+  CMakeLists.txt:5 (find_package)
+
+
+-- Configuring incomplete, errors occurred!

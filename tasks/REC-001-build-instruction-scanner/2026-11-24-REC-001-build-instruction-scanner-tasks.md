@@ -883,7 +883,7 @@
       pseudo-terminal answering "n" after the container's base setup,
       exit 5 with no plan step run and no container left [live]
       (2026-12-01)
-  - [ ] 11.13 Write tests, then add the configure loop
+  - [X] 11.13 Write tests, then add the configure loop
     (`configure_errors.py` and the pipeline): full configure output kept
     in a file; parsers for CMake ("Could NOT find", missing config
     file), pkg-config, Meson and autotools messages tested on recorded
@@ -894,12 +894,32 @@
     dependency provider via `CMAKE_PROJECT_TOP_LEVEL_INCLUDES` records
     expanded `find_package` arguments into a scratch folder, needs from
     them go through the resolver and second review; skipped with a
-    notice below CMake 3.24; a live check on Eglantine shows
-    `Qt6Charts` recorded after the rounds that install X11 [verify: auto-test]
+    notice below CMake 3.24; a live check on Eglantine shows the probe
+    recording Qt6 components named through a variable before the first
+    configure, and the build exits 0 (amended 2026-12-04: Eglantine's
+    CI install line already brings `libx11-dev` and `qt6-charts-dev`,
+    so no X11 round occurs in a recompt run) [verify: auto-test]
     → proof 2026-11-29 (throwaway container, pip CMake 4.4.5): provider
       recorded 63 expanded calls, then a bundled SDL3's
       `message(FATAL_ERROR)` on missing X11 stopped configure before Qt6,
       so one probe pass is not enough (2026-11-29)
+    → parsers tested on 8 recorded logs in `tests/fixtures/configure/`
+      (Dolphin's `FindLIBUDEV` failure among them); probe provider sets
+      `<Pkg>_FOUND` so a missing `REQUIRED` package does not stop it
+      (CMake docs); PkgConfig/Git/… failures become `tool` needs;
+      576 passed (2026-12-04)
+    → live: a CMake project with a variable `find_package` and a
+      variable `pkg_check_modules` built with exit 0 after 3 rounds
+      (probe -> zlib1g-dev, PkgConfig error -> pkgconf, pkg-config error
+      -> libsdl2-dev); the first live run found the PkgConfig defect
+      [live] (2026-12-04)
+    → live Eglantine (`--yes --timeout 7200`): the probe recorded
+      `Qt6` Core/Widgets/Concurrent/Gui/DBus from `${YUZU_QT_COMPONENTS}`
+      before the first configure; round 1 installed qt6-base-dev and
+      libssl-dev; build exit 0 with `bin/eden-cli` (11.15 expects
+      `bin/eglantine`, to check there); qt6-base-dev was proposed again
+      although apt had installed it as a dependency (harmless) [live]
+      (2026-12-04)
   - [X] 11.14 Write tests, then make the host library check per manager:
     `ldconfig -p` in the container for the library's path, `owner_of`
     by manager, the install line in the host's own manager only when the

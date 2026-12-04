@@ -202,6 +202,14 @@ def _find_package(ctx: Context, call: Call, origin: str) -> None:
                 ctx.needs.append(_need("cmake-config", name + comp, call, comp_required, origin))
 
 
+def find_package_needs(base: Path, args: list[str], origin: str) -> tuple[list[SystemNeed], bool]:
+    """Needs for one find_package(<args>) call; the flag says whether the project's own Find module was used."""
+    ctx = Context(base=base, skipped=set(), needs=[], unresolved=[])
+    _find_package(ctx, Call(name="find_package", args=args, in_if=False, demoted=False), origin)
+    own = bool(args) and _own_module(ctx, args[0]) is not None
+    return ctx.needs, own
+
+
 def _readable(ctx: Context, folder: Path) -> bool:
     resolved, base = folder.resolve(), ctx.base.resolve()
     if not folder.is_dir() or resolved in ctx.skipped or not resolved.is_relative_to(base):

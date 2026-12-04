@@ -174,6 +174,7 @@ class RunResult(BaseModel):
     ]
     program_path: str | None = None
     launch_command: str | None = None
+    configure_rounds: list[list[str]] = Field(default_factory=list)
     completed_steps: list[Step] = Field(default_factory=list)
     failed_step: Step | None = None
     error_output: str | None = None

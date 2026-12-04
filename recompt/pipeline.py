@@ -1,12 +1,14 @@
 import os
+import re
 import shlex
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from recompt import collect as collect_mod
-from recompt import deps, errors, hostlibs, planner, runners, source
+from recompt import configure_errors, deps, errors, hostlibs, planner, runners, source
 from recompt.detectors import detect_all
 from recompt.detectors import readme as readme_detector
 from recompt.models import (
@@ -19,6 +21,7 @@ from recompt.models import (
     RunResult,
     Source,
     Step,
+    StepResult,
 )
 from recompt.detectors.system_needs import merge as merge_needs
 from recompt.pkgmgr import resolve
@@ -76,6 +79,16 @@ def _requirement(pkg: ProposedPackage) -> Requirement:
     return Requirement(tool=pkg.name, source=pkg.source, origin=pkg.origin)
 
 
+MAX_CONFIGURE_ROUNDS = 3
+CONFIGURE_LINE = re.compile(
+    r"^\s*(?:cmake\b(?!.*--build)(?=.*\s-[SB](?:\s|$)|\s+\.\.?(?:\s|$))|meson\s+setup\b|\./configure\b)", re.M
+)
+
+
+def is_configure(step: Step) -> bool:
+    return bool(CONFIGURE_LINE.search(_as_text(step.command)))
+
+
 class Pipeline:
     def __init__(
         self,
@@ -119,6 +132,8 @@ class Pipeline:
         self.clock = clock
         self.run_id = run_id or uuid.uuid4().hex[:8]
         self.result = RunResult(status="ok")
+        self._captured: list[str] | None = None
+        self._installed: set[str] = set()
 
     def run(self, opts: RunOptions) -> RunResult:
         try:
@@ -219,6 +234,109 @@ class Pipeline:
         return DetectContext(host_os=self.host_os, llm=self.llm, distro=self.image.distro,
                              pkg_manager=self.image.manager)
 
+    def _output(self, line: str) -> None:
+        self.ui.output(line)
+        if self._captured is not None:
+            self._captured.append(line)
+
+    def _execute(self, step: Step, runner, capture: bool = False) -> tuple[StepResult, str]:
+        self.ui.step_started(step)
+        self._captured = [] if capture else None
+        try:
+            result = runner.run(step)
+            return result, "\n".join(self._captured or [])
+        finally:
+            self._captured = None
+
+    def _fail(self, step: Step, result: StepResult) -> None:
+        self.result.failed_step = step
+        self.result.error_output = result.output_tail
+        raise errors.BuildFailedError(f"Step failed with exit code {result.exit_code}: {_as_text(step.command)}")
+
+    def _run_step(self, step: Step, runner) -> None:
+        result, _ = self._execute(step, runner)
+        if result.exit_code != 0:
+            self._fail(step, result)
+        self.result.completed_steps.append(step)
+
+    def _round_packages(self, needs: list, seen: set, runner, adapter) -> tuple[list, list[ResolvedNeed]]:
+        needs = [n for n in needs if (n.kind, n.name) not in seen]
+        seen.update((n.kind, n.name) for n in needs)
+        if not needs:
+            return [], []
+        resolved, warnings = self.resolve_needs(needs, runner.capture, adapter)
+        for warning in warnings:
+            self.ui.warn(warning)
+        found = [r for r in resolved if r.package and r.need.required and r.package not in self._installed]
+        packages = list({r.package: ProposedPackage(name=r.package, source=r.need.source, origin=r.need.origin)
+                         for r in found}.values())
+        return packages, found
+
+    def _probe_ready(self, step: Step, runner) -> bool:
+        command = step.command
+        if not (isinstance(command, list) and command[:2] == ["cmake", "-S"]):
+            return False
+        version = runner.capture(["cmake", "--version"])
+        if version is not None and configure_errors.probe_supported(version.stdout):
+            return True
+        self.ui.notice("CMake older than 3.24 (or not found), so the CMake probe is skipped")
+        return False
+
+    def _probe(self, step: Step, runner, base: Path, timeout: int) -> list:
+        directory, provider = configure_errors.PROBE_DIR, configure_errors.PROBE_FILE
+        write = f"rm -rf {directory} && mkdir -p {directory} && printf '%s' {shlex.quote(configure_errors.PROBE_CMAKE)} > {provider}"
+        runner.capture(["sh", "-c", write])
+        try:
+            runner.capture(configure_errors.probe_command(step.command), timeout=timeout,
+                           notice="Running the CMake probe to list find_package calls")
+        except errors.StepTimeoutError:
+            self.ui.warn("The CMake probe ran out of time; continuing with what it recorded")
+        recorded = runner.capture(["cat", f"{directory}/find_package.txt"])
+        runner.capture(["rm", "-rf", directory])
+        return configure_errors.probe_needs(recorded.stdout if recorded is not None else "", base)
+
+    def _run_configure(self, step: Step, runner, plan: BuildPlan, opts: RunOptions, base: Path) -> None:
+        adapter = LINUX_ADAPTERS[self.image.manager]
+        seen = {(n.kind, n.name) for n in plan.system_needs}
+        probe = self._probe_ready(step, runner)
+        result = output = None
+        rounds = 0
+        while True:
+            needs = self._probe(step, runner, base, opts.timeout) if probe else []
+            if result is not None:
+                needs += configure_errors.parse(output, base)
+            packages, found = self._round_packages(needs, seen, runner, adapter)
+            if packages and rounds < MAX_CONFIGURE_ROUNDS:
+                if not self._install_round(step, plan, opts, packages, found, adapter, runner):
+                    if result is not None:
+                        break
+                else:
+                    rounds += 1
+            elif result is not None:
+                break
+            result, output = self._execute(step, runner, capture=True)
+            if result.exit_code == 0 or rounds >= MAX_CONFIGURE_ROUNDS:
+                break
+        if result.exit_code != 0:
+            self._fail(step, result)
+        self.result.completed_steps.append(step)
+
+    def _install_round(self, step, plan, opts, packages, found, adapter, runner) -> bool:
+        names = [p.name for p in packages]
+        command = install_step(adapter.install(names), as_root=True, shell="sh")
+        proposal = InstallProposal(manager=adapter.name, packages=packages, commands=[command])
+        second = BuildPlan(project_kind=plan.project_kind, steps=[step])
+        if opts.yes:
+            self.ui.show_plan(second, [proposal], found)
+        elif not self.ui.review(second, [proposal], found):
+            self.result.missing += [_requirement(p) for p in packages]
+            return False
+        self.ui.notice(f"Configure round {len(self.result.configure_rounds) + 1}: installing {', '.join(names)}")
+        self.result.configure_rounds.append(names)
+        self._installed.update(names)
+        self._run_step(command, runner)
+        return True
+
     def _review(self, plan: BuildPlan, opts: RunOptions) -> None:
         resolved = self.result.resolved_needs
         if opts.yes:
@@ -259,7 +377,7 @@ class Pipeline:
 
         runner = self.make_runner(
             host_os=self.host_os, host_build=opts.host_build, workdir=copy.path, timeout=opts.timeout,
-            on_output=self.ui.output, run_id=self.run_id, env=dict(os.environ), image=self.image,
+            on_output=self._output, run_id=self.run_id, env=dict(os.environ), image=self.image,
             log_command=getattr(self.ui, "log_command", None),
         )
         started = self.clock()
@@ -267,17 +385,18 @@ class Pipeline:
             runner.start()
             for warning in getattr(runner, "warnings", []):
                 self.ui.warn(warning)
-            if in_container and hasattr(runner, "capture"):
+            loop = in_container and hasattr(runner, "capture")
+            if loop:
                 install = self._container_installs(plan, runner) or install
             self._review(plan, opts)
-            for step in install + work:
-                self.ui.step_started(step)
-                result = runner.run(step)
-                if result.exit_code != 0:
-                    self.result.failed_step = step
-                    self.result.error_output = result.output_tail
-                    raise errors.BuildFailedError(f"Step failed with exit code {result.exit_code}: {_as_text(step.command)}")
-                self.result.completed_steps.append(step)
+            self._installed = {pkg.name for p in self._proposals for pkg in p.packages}
+            for step in install:
+                self._run_step(step, runner)
+            for step in work:
+                if loop and is_configure(step):
+                    self._run_configure(step, runner, plan, opts, Path(copy.path))
+                else:
+                    self._run_step(step, runner)
 
             collected = self.collect(plan, copy.path, started, self.host_os)
             if collected.launch is not None:
