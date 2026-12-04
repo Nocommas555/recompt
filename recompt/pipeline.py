@@ -80,8 +80,15 @@ def _requirement(pkg: ProposedPackage) -> Requirement:
 
 
 MAX_CONFIGURE_ROUNDS = 3
+_SEGMENT = r"[^\n;&|]*"  # the rest of one shell command, up to the next separator
+_MESON_OTHER = "compile|test|install|configure|dist|introspect|subprojects|wrap|init|rewrite|devenv|env2mfile|format|help"
 CONFIGURE_LINE = re.compile(
-    r"^\s*(?:cmake\b(?!.*--build)(?=.*\s-[SB](?:\s|$)|\s+\.\.?(?:\s|$))|meson\s+setup\b|\./configure\b)", re.M
+    r"(?:^|&&|\|\||;)\s*(?:"
+    rf"cmake\b(?!{_SEGMENT}--(?:build|install)\b)(?!{_SEGMENT}\s-[EP]\b)(?={_SEGMENT}(?:\s-[SB]|\s\.\.?(?:\s|$|[;&|])))"
+    rf"|meson\s+(?:setup\b|(?!(?:{_MESON_OTHER})\b)[^-\s])"
+    r"|(?:(?:ba)?sh\s+)?(?:\.{1,2}/|\S+/)configure\b"
+    r")",
+    re.M,
 )
 
 
@@ -260,8 +267,15 @@ class Pipeline:
         self.result.completed_steps.append(step)
 
     def _round_packages(self, needs: list, seen: set, runner, adapter) -> tuple[list, list[ResolvedNeed]]:
-        needs = [n for n in needs if (n.kind, n.name) not in seen]
-        seen.update((n.kind, n.name) for n in needs)
+        """`seen` holds needs already handled as required; an optional need stays open, so a later
+        configure error that shows it is required still gets a round."""
+        fresh: dict[tuple[str, str], object] = {}
+        for need in needs:
+            key = (need.kind, need.name)
+            if key not in seen and (key not in fresh or need.required):
+                fresh[key] = need
+        needs = list(fresh.values())
+        seen.update(key for key, need in fresh.items() if need.required)
         if not needs:
             return [], []
         resolved, warnings = self.resolve_needs(needs, runner.capture, adapter)
@@ -286,18 +300,16 @@ class Pipeline:
         directory, provider = configure_errors.PROBE_DIR, configure_errors.PROBE_FILE
         write = f"rm -rf {directory} && mkdir -p {directory} && printf '%s' {shlex.quote(configure_errors.PROBE_CMAKE)} > {provider}"
         runner.capture(["sh", "-c", write])
-        try:
-            runner.capture(configure_errors.probe_command(step.command), timeout=timeout,
-                           notice="Running the CMake probe to list find_package calls")
-        except errors.StepTimeoutError:
-            self.ui.warn("The CMake probe ran out of time; continuing with what it recorded")
+        # A timeout here ends the run: capture() has already removed the container.
+        runner.capture(configure_errors.probe_command(step.command), timeout=timeout,
+                       notice="Running the CMake probe to list find_package calls")
         recorded = runner.capture(["cat", f"{directory}/find_package.txt"])
         runner.capture(["rm", "-rf", directory])
         return configure_errors.probe_needs(recorded.stdout if recorded is not None else "", base)
 
     def _run_configure(self, step: Step, runner, plan: BuildPlan, opts: RunOptions, base: Path) -> None:
         adapter = LINUX_ADAPTERS[self.image.manager]
-        seen = {(n.kind, n.name) for n in plan.system_needs}
+        seen = {(n.kind, n.name) for n in plan.system_needs if n.required}
         probe = self._probe_ready(step, runner)
         result = output = None
         rounds = 0

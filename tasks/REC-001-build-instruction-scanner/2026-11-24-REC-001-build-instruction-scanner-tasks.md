@@ -622,7 +622,7 @@
   packages a project needs even when it has no CI file, using my own
   Linux distribution's package manager, and to approve the whole plan
   in one review, so that projects like Dolphin and m64py build without
-  manual installs (PRD amendment and tech design of 2026-11-26) [18/0]
+  manual installs (PRD amendment and tech design of 2026-11-26) [19/0]
   - Do this story before 10.0: 10.x tests and benchmarks the finished
     behaviour. 9.14 is confirmed after 11.15.
   - [X] 11.1 Write tests, then make every install command safe: a
@@ -885,7 +885,7 @@
       (2026-12-01)
   - [X] 11.13 Write tests, then add the configure loop
     (`configure_errors.py` and the pipeline): full configure output kept
-    in a file; parsers for CMake ("Could NOT find", missing config
+    in memory for the attempt; parsers for CMake ("Could NOT find", missing config
     file), pkg-config, Meson and autotools messages tested on recorded
     logs (Dolphin's libudev failure among them); resolve, second review
     of only the new packages (`--yes` approves), install, rerun; at most
@@ -935,7 +935,7 @@
       dpkg records `/usr/lib/…` while ldconfig reports `/lib/…`, fixed
       by the `/usr` retry [live] (2026-11-29)
   - [ ] 11.15 Run the regressions on this machine (Pop!_OS, apt), each
-    with `--yes --timeout 7200`, after 11.17 and 11.18 are done
+    with `--yes --timeout 7200`, after 11.17, 11.18 and 11.19 are done
     [verify: manual-run-claude]
     - Dolphin. Pass: configure gets past the libudev check without a
       manual install, and the plan review (or second review) lists the
@@ -971,6 +971,51 @@
     report; no fallback steps -> first failure as today; `prompts_asked`
     excludes the fallback review (`models.py`, `pipeline.py`, `cli.py`,
     `report.py` and their tests) [verify: auto-test]
+  - [X] 11.19 Write tests, then fix the review findings on the 11.13
+    configure loop (clean-context review of 7fb98e8, 2026-12-04)
+    [verify: auto-test]
+    → a, b, c, e, g, h done with tests first (17 new tests failed before
+      the fix); also fixed: a missing config file under `CMake Warning`
+      (optional config-mode `find_package`) is not a need; the old test
+      string for a required pkg-config miss lacked CMake's "required
+      packages were not found" list and was corrected to the recorded
+      log's form; design 6b amended; 611 passed (2026-12-04)
+    → d, f live: the real `PROBE_CMAKE` in a throwaway `ubuntu:noble`
+      container with apt CMake 3.28.3 (zlib1g-dev and libpng-dev absent)
+      on a test project recorded `ZLIB;`, `ZLIB;QUIET` (FindPNG's own
+      nested call), `PNG;REQUIRED`, `BehindRequired;`; not recorded:
+      installed `Threads` and `BehindOptional` inside `if(ZLIB_FOUND)`;
+      `ZLIB_FOUND=FALSE`, `PNG_FOUND=TRUE`, configure exit 0; CMake
+      printed the optional misses as `-- Could NOT find ZLIB` and a
+      config-file miss under `CMake Warning`, the forms c ignores
+      [live] (2026-12-04)
+    - [X] a. Probe timeout: `capture` removes the container on timeout, so
+      the probe must not "continue"; the timeout ends the run with status
+      `timeout` (`pipeline.py` `_probe`)
+    - [X] b. Skipped needs: a need is skipped only when it was installed
+      or already seen as required; an optional plan or probe need that
+      a configure error later shows as required gets its round
+      (`pipeline.py` `_run_configure`, `_round_packages`)
+    - [X] c. Optional messages: CMake `-- Could NOT find` status lines and
+      `--`-prefixed pkg-config misses (optional `find_package` /
+      `pkg_check_modules`) are not needs; an autotools header counts
+      only when it is the last failed check before `configure: error:`
+      (`configure_errors.py` `parse`)
+    - [X] d. Probe `_FOUND`: the probe pretends a package is found only
+      when the call was `REQUIRED`, so code behind `if(<Pkg>_FOUND)` of
+      an optional missing package is not run (`PROBE_CMAKE`, design 6b
+      limits text)
+    - [X] e. Python components: `Could NOT find Python3/Python (missing:
+      … Development …)` also gives a `pkgconfig` `python3` need
+      (`configure_errors.py` `_cmake_not_found`)
+    - [X] f. Probe records only calls whose `BYPASS_PROVIDER` lookup did
+      not find the package, so installed packages are not proposed again
+    - [X] g. Configure-line detection: also `cmake <options> ..`,
+      `cmake -Bbuild -S.`, a configure after `cd … &&` or `;`,
+      `meson <builddir>`, `../configure`, `sh ./configure` (`pipeline.py`
+      `CONFIGURE_LINE`)
+    - [X] h. Tests for the untested branches: probe timeout, declined
+      probe round before the first configure, failing install round
 
 - [ ] 10.0 **User Story:** As a maintainer, I want end-to-end tests on
   all three OSes, a pinned benchmark set and a README so that success

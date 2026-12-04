@@ -538,7 +538,9 @@ CONFIGURE = st("build", ["cmake", "-S", ".", "-B", "build"])
 CMAKE_BUILD = st("build", ["cmake", "--build", "build"])
 MISSING = {
     "zlib": "CMake Error at CMakeLists.txt:3 (find_package):\n  Could NOT find ZLIB (missing: ZLIB_LIBRARY ZLIB_INCLUDE_DIR)",
-    "sdl2": "--   Package 'sdl2', required by 'virtual:world', not found",
+    "sdl2": "--   Package 'sdl2', required by 'virtual:world', not found\n"
+            "CMake Error at /usr/share/cmake-3.28/Modules/FindPkgConfig.cmake:619 (message):\n"
+            "  The following required packages were not found:\n\n   - sdl2>=2.0\n",
     "udev": 'meson.build:2:0: ERROR: Dependency "libudev" not found, tried pkgconfig and cmake',
     "png": "  Could NOT find PNG (missing: PNG_LIBRARY PNG_PNG_INCLUDE_DIR)",
 }
@@ -762,6 +764,85 @@ def test_needs_the_plan_already_had_are_not_searched_again():
     assert [n for call in searched for n in call if n[1] == "zlib" and n[2] == Source.CONFIGURE] == []
 
 
+def test_an_optional_plan_need_that_configure_shows_as_required_gets_a_round():
+    ui = FakeUI()
+    optional = SystemNeed(kind="pkgconfig", name="png", required=False, origin="CMakeLists.txt")
+    p, holder, _ = make_probing(ui, [(1, MISSING["png"])], [], plan_needs=[optional])
+    result = p.run(opts())
+    assert installs(holder["runner"]) == [dnf.ADAPTER.install(["libpng-dev"])]
+    assert holder["runner"].configures == 2 and result.configure_rounds == [["libpng-dev"]]
+
+
+def test_an_optional_probe_need_that_configure_shows_as_required_gets_a_round():
+    ui = FakeUI()
+    p, holder, _ = make_probing(ui, [(1, MISSING["png"])], ["PNG", "PNG"])
+    result = p.run(opts())
+    assert installs(holder["runner"]) == [dnf.ADAPTER.install(["libpng-dev"])]
+    assert result.configure_rounds == [["libpng-dev"]]
+
+
+def _timing_out_probe(p):
+    original = p.make_runner
+
+    def make_runner(**kw):
+        runner = original(**kw)
+        capture = runner.capture
+
+        def timing_out(argv, **kwargs):
+            if any(a.startswith("-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES") for a in argv):
+                runner.captured.append(argv)
+                raise StepTimeoutError("The CMake probe ran out of time")
+            return capture(argv, **kwargs)
+
+        runner.capture = timing_out
+        return runner
+
+    p.make_runner = make_runner
+
+
+def test_probe_timeout_ends_the_run_as_a_timeout_and_uses_no_removed_container():
+    ui = FakeUI()
+    p, holder, _ = make_probing(ui, [], ["ZLIB;REQUIRED"])
+    _timing_out_probe(p)
+    with pytest.raises(StepTimeoutError) as exc:
+        p.run(opts())
+    runner = holder["runner"]
+    assert exc.value.result.status == "timeout"
+    assert not any(argv[0] in ("cat", "rm") for argv in runner.captured)
+    assert runner.configures == 0 and "kill" in ui.events
+
+
+def test_declined_probe_round_still_runs_the_configure_and_lists_the_package_as_missing():
+    ui = FakeUI()
+    p, holder, _ = make_probing(ui, [], ["ZLIB;REQUIRED"])
+
+    def review(plan, proposals, resolved):
+        ui.events.append("review")
+        return ui.events.count("review") == 1
+
+    ui.review = review
+    result = p.run(opts())
+    assert installs(holder["runner"]) == [] and holder["runner"].configures == 1
+    assert result.status == "ok" and [r.tool for r in result.missing] == ["zlib1g-dev"]
+
+
+def test_a_failed_install_round_stops_the_run_at_the_install_step():
+    ui = FakeUI()
+    p, holder, _ = make_configuring(ui, [(1, MISSING["zlib"])])
+    original = p.make_runner
+
+    def make_runner(**kw):
+        runner = original(**kw)
+        runner.fail_on = dnf.ADAPTER.install(["zlib1g-dev"])
+        return runner
+
+    p.make_runner = make_runner
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    assert exc.value.result.failed_step.command == dnf.ADAPTER.install(["zlib1g-dev"])
+    assert holder["runner"].configures == 1
+
+
 def test_old_cmake_skips_the_probe_with_a_notice():
     ui = FakeUI()
     p, holder, searched = make_probing(ui, [], ["ZLIB;REQUIRED"], version="cmake version 3.22.1")
@@ -785,6 +866,17 @@ def test_shell_script_configure_steps_are_not_probed():
     "mkdir build && cd build\ncmake .. -B . -DX=1",
     ["meson", "setup", "build"],
     "./configure --prefix=/usr",
+    "cmake -DCMAKE_BUILD_TYPE=Release ..",
+    "mkdir -p build && cd build && cmake ..",
+    "cmake -Bbuild -S.",
+    "cmake -G Ninja -S . -B build",
+    "cd build; cmake -DX=1 ..",
+    "meson build",
+    "meson setup --buildtype=release build",
+    "../configure --prefix=/usr",
+    "sh ./configure",
+    "./autogen.sh && ./configure",
+    "cmake -S . -B build && cmake --build build",
 ])
 def test_configure_steps_are_recognised(command):
     from recompt.pipeline import is_configure
@@ -792,7 +884,21 @@ def test_configure_steps_are_recognised(command):
     assert is_configure(st("build", command))
 
 
-@pytest.mark.parametrize("command", [["cmake", "--build", "build"], ["make", "-j4"], "ninja -C build"])
+@pytest.mark.parametrize("command", [
+    ["cmake", "--build", "build"],
+    ["make", "-j4"],
+    "ninja -C build",
+    "cmake --build build --parallel",
+    "cmake --install build",
+    "cmake -E make_directory build",
+    "cmake -P script.cmake",
+    "meson compile -C build",
+    "meson test -C build",
+    "meson install -C build",
+    "meson configure build -Dx=y",
+    "make configure",
+    "echo ./configure",
+])
 def test_other_steps_are_not_configure_steps(command):
     from recompt.pipeline import is_configure
 

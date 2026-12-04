@@ -480,14 +480,21 @@ infrastructure with fakes. Only `cli` prompts or exits.
      `-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/opt/recompt/probe.cmake`. That
      file sets a dependency provider (`cmake_language(
      SET_DEPENDENCY_PROVIDER … SUPPORTED_METHODS FIND_PACKAGE)`) whose
-     macro writes each `find_package()` call's arguments, already
-     expanded by CMake, to `/tmp/recompt-probe/find_package.txt`, then
-     calls `find_package(<args without REQUIRED> QUIET BYPASS_PROVIDER)`
-     and, when that finds nothing, sets `<Pkg>_FOUND` to true. Without
-     that last step CMake falls back to its built-in `find_package`
-     after the provider returns, and a missing `REQUIRED` package stops
-     the probe (CMake `cmake_language` docs, "Provider commands",
-     checked via Context7 2026-12-01); with it, a CMake 3.28 run
+     macro calls `find_package(<args without REQUIRED> QUIET
+     BYPASS_PROVIDER)`; only when that finds nothing does it write the
+     call's arguments, already expanded by CMake, to
+     `/tmp/recompt-probe/find_package.txt` (packages already installed
+     are not proposed again), and only for a `REQUIRED` call does it
+     then set `<Pkg>_FOUND` to true. Without that last step CMake falls
+     back to its built-in `find_package` after the provider returns, and
+     a missing `REQUIRED` package stops the probe (CMake
+     `cmake_language` docs, "Provider commands", checked via Context7
+     2026-12-01 and 2026-12-04); an optional call is left to that
+     fallback, which fails quietly, so code behind `if(<Pkg>_FOUND)` of a
+     missing optional package is not run and cannot add needs the real
+     build never reaches (review of 7fb98e8, 2026-12-04). The macro uses
+     `list(FIND)`, not `IN_LIST`, because it runs under the project's
+     policies. Before that change, a CMake 3.28 run
      recorded a missing `REQUIRED` ZLIB, `Qt6;REQUIRED;COMPONENTS;
      Charts;Widgets` from a variable and a later optional `PNG`, and
      reached the end of configure (2026-12-01). The pretend `_FOUND`
@@ -499,9 +506,13 @@ infrastructure with fakes. Only `cli` prompts or exits.
      `find_package` reading (own Find module, `cmake-config` per
      component, built-in guess); `REQUIRED` in the recorded arguments
      sets `required`. New needs go through the resolver and the second
-     review below, before the real configure step runs. Limits: only
+     review below, before the real configure step runs. A probe that
+     runs out of time ends the run with status `timeout`: the runner's
+     `capture` removes the container on a timeout, so there is nothing
+     to continue in. Limits: only
      `find_package` is covered (`pkg_check_modules` stays static), code
-     behind `if(<Pkg>_FOUND)` sees the package as missing, an older
+     behind `if(<Pkg>_FOUND)` of a missing `REQUIRED` package runs as if
+     the package were there, an older
      CMake skips the probe with a notice, and a `message(FATAL_ERROR)`
      that is not a `find_package` stops the probe early: on Eglantine
      (2026-11-29 proof, CMake 4.4.5 from pip) 63 calls were recorded
@@ -513,15 +524,30 @@ infrastructure with fakes. Only `cli` prompts or exits.
      line already brought X11 and Qt Charts, so the first probe pass
      reached Qt6 and one round sufficed; a configure failure caused by
      `Could NOT find` on a tool module (PkgConfig, Git, Doxygen, Perl,
-     Gettext, Python) becomes a `tool` need for its program.
-   - Applies to the plan's configure step: `cmake -S`/`-B` (or
-     `cmake ..`), `meson setup`, `./configure`, also as a line of a
-     shell-script step. When it fails, its full output (kept in memory
+     Gettext, Python) becomes a `tool` need for its program; for Python,
+     a `missing:` list naming `Development` or the include/library
+     variables also gives a `pkgconfig` `python3` need (the headers
+     package).
+   - Applies to the plan's configure step: `cmake` with `-S`/`-B` or a
+     `..`/`.` source argument (not `--build`, `--install`, `-E`, `-P`),
+     `meson setup` or `meson <builddir>`, a `configure` script run by
+     path (`./configure`, `../configure`, `sh ./configure`); each also
+     as a command of a shell-script step, at a line start or after
+     `&&`, `||` or `;`. When it fails, its full output (kept in memory
      for that attempt from the runner's output callback, not only the
      40-line tail) is read for missing dependencies. Each round's needs
-     are the probe's new needs plus the parsed ones; needs already in
-     the plan or seen in an earlier round are skipped, and only
-     required needs are installed. Parsed and probed needs carry
+     are the probe's new needs plus the parsed ones; a need is skipped
+     only when it was already handled as required (in the plan or an
+     earlier round), so an optional need that a configure error later
+     shows to be required still gets a round; only required needs are
+     installed. Messages CMake prints for optional packages are not
+     needs: `-- `-prefixed status lines (`-- Could NOT find`, pkg-config
+     misses from an optional `pkg_check_modules`) and a missing config
+     file under `CMake Warning`; a required `pkg_check_modules` miss is
+     read from CMake's "The following required packages were not
+     found" list (version constraints dropped); an autotools header
+     counts only when it is the last failed check before
+     `configure: error:` or the error text names it. Parsed and probed needs carry
      `Source.CONFIGURE` with origin "configure output" or "CMake
      probe". Recorded logs from CMake 3.28, Meson 1.3 and Autoconf 2.71
      (`tests/fixtures/configure/`) showed that pkgconf prints
@@ -537,7 +563,8 @@ infrastructure with fakes. Only `cli` prompts or exits.
        `pkgconfig` `<m>`;
      - Meson: `Dependency "<m>" not found` -> `pkgconfig` `<m>`;
      - autotools: `No package '<m>' found` -> `pkgconfig`;
-       `checking for <header>... no` followed by an error -> `header`.
+       `checking for <header>... no` as the last failed check before
+       `configure: error:`, or named by the error text -> `header`.
    - The new needs go through the resolver. If it finds packages that
      are not installed yet, the run pauses for a **second review**
      showing only those packages, their source ("configure output")

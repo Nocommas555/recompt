@@ -122,5 +122,91 @@ def test_probe_needs_cmake_3_24(text, supported):
     assert probe_supported(text) is supported
 
 
+OPTIONAL_THEN_UNRELATED = (
+    "-- Could NOT find Doxygen (missing: DOXYGEN_EXECUTABLE)\n"
+    "-- Checking for module 'gtk+-3.0'\n"
+    "--   Package 'gtk+-3.0', required by 'virtual:world', not found\n"
+    "--   No package 'cairo' found\n"
+    "-- Could NOT find PNG (missing: PNG_LIBRARY PNG_PNG_INCLUDE_DIR)\n"
+    "CMake Error at CMakeLists.txt:9 (message):\n"
+    "  Unsupported compiler\n"
+)
+
+
+def test_a_config_file_miss_under_a_cmake_warning_is_optional(tmp_path):
+    output = (
+        "CMake Warning at CMakeLists.txt:5 (find_package):\n"
+        '  Could not find a package configuration file provided by "KF6Crash" with\n'
+        "  any of the following names:\n"
+        "\n"
+        "CMake Error at CMakeLists.txt:9 (message):\n"
+        "  Unsupported compiler\n"
+    )
+    assert parse(output, tmp_path) == []
+
+
+def test_status_lines_of_optional_packages_are_not_needs(tmp_path):
+    assert parse(OPTIONAL_THEN_UNRELATED, tmp_path) == []
+
+
+def test_required_pkg_config_modules_are_read_from_cmakes_required_list(tmp_path):
+    output = (
+        "--   Package 'gtk+-3.0', required by 'virtual:world', not found\n"
+        "--   Package 'sdl2', required by 'virtual:world', not found\n"
+        "CMake Error at /usr/share/cmake-3.28/Modules/FindPkgConfig.cmake:619 (message):\n"
+        "  The following required packages were not found:\n"
+        "\n"
+        "   - sdl2>=2.0\n"
+        "   - glib-2.0 >= 2.56\n"
+        "\n"
+        "Call Stack (most recent call first):\n"
+        "  CMakeLists.txt:4 (pkg_check_modules)\n"
+    )
+    assert [(n.kind, n.name) for n in parse(output, tmp_path)] == [("pkgconfig", "sdl2"), ("pkgconfig", "glib-2.0")]
+
+
+def test_only_the_header_the_configure_error_is_about_is_a_need(tmp_path):
+    output = (
+        "checking for X11/Xlib.h... no\n"
+        "checking for libintl.h... no\n"
+        "checking for zlib.h... no\n"
+        "configure: error: zlib.h is required\n"
+    )
+    assert kinds(parse(output, tmp_path)) == {("header", "zlib.h")}
+
+
+def test_a_header_named_by_the_error_counts_after_other_checks(tmp_path):
+    output = "checking for zlib.h... no\nchecking for inflate in -lz... no\nconfigure: error: zlib not found\n"
+    assert kinds(parse(output, tmp_path)) == {("header", "zlib.h")}
+
+
+def test_python_without_its_development_part_also_needs_the_python3_pc_file(tmp_path):
+    output = "  Could NOT find Python3 (missing: Python3_INCLUDE_DIRS Python3_LIBRARIES Development Development.Module)\n"
+    assert kinds(parse(output, tmp_path)) == {("tool", "python3"), ("pkgconfig", "python3")}
+
+
+def test_python_without_its_interpreter_needs_only_the_program(tmp_path):
+    output = "  Could NOT find Python3 (missing: Python3_EXECUTABLE Interpreter)\n"
+    assert kinds(parse(output, tmp_path)) == {("tool", "python3")}
+
+
+def _provider_body() -> str:
+    return PROBE_CMAKE.split("macro(", 1)[1].split("endmacro()", 1)[0]
+
+
+def test_probe_records_a_call_only_when_the_package_was_not_found():
+    body = _provider_body()
+    lookup = body.index("BYPASS_PROVIDER")
+    check = body.index("if(NOT ${name}_FOUND)")
+    record = body.index("find_package.txt")
+    assert lookup < check < record
+
+
+def test_probe_pretends_found_only_for_required_calls():
+    body = _provider_body()
+    assert body.index("list(FIND _recompt_given REQUIRED") < body.index("set(${name}_FOUND TRUE)")
+    assert "IN_LIST" not in body
+
+
 def test_output_without_a_missing_package_gives_nothing(tmp_path):
     assert parse("CMake Error at CMakeLists.txt:9 (message):\n  Unsupported compiler\n", tmp_path) == []
