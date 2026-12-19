@@ -175,6 +175,7 @@ class RunResult(BaseModel):
     program_path: str | None = None
     launch_command: str | None = None
     configure_rounds: list[list[str]] = Field(default_factory=list)
+    build_rounds: list[list[str]] = Field(default_factory=list)
     completed_steps: list[Step] = Field(default_factory=list)
     failed_step: Step | None = None
     error_output: str | None = None
@@ -183,5 +184,6 @@ class RunResult(BaseModel):
     resolved_needs: list[ResolvedNeed] = Field(default_factory=list)
     fallback_used: bool = False
     primary_failure: StepResult | None = None
+    main_rerun: bool = False
     prompts_asked: int = 0
     log_path: str = ""

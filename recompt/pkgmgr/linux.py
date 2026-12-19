@@ -15,14 +15,18 @@ class PathQuery:
     dirs: tuple[str, ...]
     name: str
     prefix: bool = False
+    any_depth: bool = False
 
     def regex(self) -> str:
         dirs = "|".join(_segment_regex(d) for d in self.dirs)
         tail = r"[-.0-9A-Za-z]*" if self.prefix else ""
-        return f"({dirs})/{re.escape(self.name)}{tail}$"
+        between = "(/[^/]+)*" if self.any_depth else ""
+        return f"({dirs}){between}/{re.escape(self.name)}{tail}$"
 
     def globs(self) -> list[str]:
-        return [f"/{d}/{self.name}{'*' if self.prefix else ''}" for d in self.dirs]
+        star = "*" if self.prefix else ""
+        deeper = [f"/{d}/*/{self.name}{star}" for d in self.dirs] if self.any_depth else []
+        return [f"/{d}/{self.name}{star}" for d in self.dirs] + deeper
 
     def matches(self, path: str) -> bool:
         return re.search("^/?" + self.regex(), path) is not None

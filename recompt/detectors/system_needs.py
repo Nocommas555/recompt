@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from recompt.models import NeedKind, PlanNote, SystemNeed
@@ -49,6 +49,7 @@ class Context:
     skipped: set[Path]
     needs: list[SystemNeed]
     unresolved: list[str]
+    pkg_calls: list[tuple[Call, str]] = field(default_factory=list)
 
 
 def _strip_comments(text: str) -> str:
@@ -160,6 +161,7 @@ def _find_module(ctx: Context, call: Call, path: Path, required: bool) -> None:
     for inner in cmake_calls(path.read_text(errors="ignore"), in_if=call.in_if, demoted=call.demoted):
         if inner.name in ("pkg_check_modules", "pkg_search_module"):
             ctx.needs += _pkg_modules(inner, required, origin)
+            ctx.pkg_calls.append((inner, origin))
         elif inner.name == "find_path" and (name := _first_name(inner.args)):
             suffixes = _values_after(inner.args, "PATH_SUFFIXES", FIND_KEYWORDS)
             ctx.needs.append(_need("header", name, inner, required, origin, path_suffixes=suffixes))
@@ -227,6 +229,7 @@ def _cmake_file(ctx: Context, folder: Path, seen: set[Path]) -> None:
     for call in cmake_calls(path.read_text(errors="ignore")):
         if call.name in ("pkg_check_modules", "pkg_search_module"):
             ctx.needs += _pkg_modules(call, False, origin)
+            ctx.pkg_calls.append((call, origin))
         elif call.name == "find_package":
             _find_package(ctx, call, origin)
         elif call.name == "add_subdirectory" and call.args and "$" not in call.args[0]:
@@ -274,6 +277,24 @@ def merge(needs: list[SystemNeed]) -> list[SystemNeed]:
         elif need.required and not kept.required:
             merged[key] = kept.model_copy(update={"required": True})
     return list(merged.values())
+
+
+def pkg_prefix_needs(base: Path, prefix: str) -> list[SystemNeed]:
+    """Required needs for the modules of the project's pkg_check_modules/pkg_search_module calls with this prefix."""
+    ctx = Context(base, _submodules(base), [], [])
+    _cmake_file(ctx, base, set())
+    return merge([n for call, origin in ctx.pkg_calls if call.args and call.args[0] == prefix
+                  for n in _pkg_modules(call, True, origin)])
+
+
+def with_pkg_config_program(needs: list[SystemNeed]) -> list[SystemNeed]:
+    """A `.pc` lookup from pkg_check_modules, Meson or a configure error runs the pkg-config program;
+    guessed `.pc` files of CMake's built-in Find modules do not."""
+    modules = [n for n in needs if n.kind == "pkgconfig" and not n.guess]
+    if not modules:
+        return needs
+    program = SystemNeed(kind="tool", name="pkg-config", source=modules[0].source, origin=modules[0].origin)
+    return merge(needs + [program])
 
 
 def extract(base: Path, build_file: str) -> tuple[list[SystemNeed], list[PlanNote]]:

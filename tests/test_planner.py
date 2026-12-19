@@ -228,8 +228,32 @@ def test_system_needs_merge_on_kind_and_name_and_required_wins():
     prose = Finding(detector="readme", system_needs=[SystemNeed(kind="pkgconfig", name="libudev", source=Source.PROSE)])
     p = plan([build, prose])
     found = {(n.kind, n.name): n for n in p.system_needs}
-    assert set(found) == {("pkgconfig", "libudev"), ("header", "libudev.h")}
+    assert set(found) == {("pkgconfig", "libudev"), ("header", "libudev.h"), ("tool", "pkg-config")}
     assert found[("pkgconfig", "libudev")].required
+
+
+def needs_of(system_needs):
+    from recompt.models import SystemNeed
+
+    build = RUST.model_copy(update={"system_needs": [SystemNeed(**n) for n in system_needs]})
+    return {(n.kind, n.name): n for n in plan([build]).system_needs}
+
+
+def test_a_pkg_config_module_need_adds_one_required_pkg_config_program_need():
+    found = needs_of([{"kind": "pkgconfig", "name": "libevdev", "required": False, "origin": "CMake/FindLIBEVDEV.cmake"},
+                      {"kind": "pkgconfig", "name": "libudev", "origin": "CMakeLists.txt"}])
+    tool = found[("tool", "pkg-config")]
+    assert tool.required and not tool.guess and tool.origin == "CMake/FindLIBEVDEV.cmake"
+    assert len([k for k in found if k == ("tool", "pkg-config")]) == 1
+
+
+def test_guessed_pc_files_of_cmake_builtin_modules_do_not_add_the_pkg_config_program():
+    found = needs_of([{"kind": "pkgconfig", "name": "zlib", "guess": True}, {"kind": "header", "name": "zlib.h"}])
+    assert ("tool", "pkg-config") not in found
+
+
+def test_a_plan_without_pkg_config_needs_gets_no_pkg_config_program():
+    assert ("tool", "pkg-config") not in needs_of([{"kind": "cmake-config", "name": "Qt6"}])
 
 
 def test_targets_come_from_the_primary_source_and_several_are_returned():

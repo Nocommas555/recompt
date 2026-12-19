@@ -119,6 +119,18 @@ infrastructure with fakes. Only `cli` prompts or exits.
      - Meson `dependency('<name>', required: ...)` -> kind `pkgconfig`
        (Meson's default lookup method); Meson's built-in names
        (`threads`, `dl`, `m`, `openmp`, `boost`, `python3`) are skipped.
+     - The pkg-config program (11.21, found by the Dolphin run
+       2026-12-19): when the plan has any `pkgconfig` need that is not a
+       guess (so it came from one of the two calls above, a Meson
+       dependency or a configure error), the planner adds one required
+       `SystemNeed(kind="tool", name="pkg-config")`. The resolver finds
+       the package that owns `/usr/bin/pkg-config` on each manager. A
+       project's own Find module often finds its header only through
+       `pkg_check_modules` hints (Dolphin's `FindLIBEVDEV.cmake`, header
+       under `libevdev-1.0/`), so without the program the `-dev` package
+       is installed and the find still fails. Guessed `.pc` needs for
+       CMake's built-in Find modules do not add it, because those
+       modules do not need pkg-config.
      - `find_package(<Name> [REQUIRED] ...)`:
        - when the project has its own `Find<Name>.cmake`, read its
          `find_path(<var> <file>|NAMES <files> [PATH_SUFFIXES <s>])`
@@ -534,7 +546,65 @@ infrastructure with fakes. Only `cli` prompts or exits.
      Gettext, Python) becomes a `tool` need for its program; for Python,
      a `missing:` list naming `Development` or the include/library
      variables also gives a `pkgconfig` `python3` need (the headers
-     package).
+     package). An optional `find_package(PkgConfig)` that was not found
+     prints only a `-- Could NOT find PkgConfig` status line; when the
+     same output also has a required `Could NOT find` error, the round
+     also gets a `tool` `pkg-config` need, because a Find module that
+     uses `pkg_check_modules` hints may fail only for that reason (11.21).
+     A target that links an imported pkg-config target which does not
+     exist (`Target "<t>" links to: PkgConfig::<PREFIX> but the target
+     was not found`, printed at the generate step) means an optional
+     `pkg_check_modules(<PREFIX> … IMPORTED_TARGET)` found nothing but
+     is used anyway; the modules of the project's
+     `pkg_check_modules`/`pkg_search_module` calls with that prefix
+     (read by the same file walk as the static needs) become required
+     `pkgconfig` needs. A prefix the project does not declare gives no
+     need (11.23, Dolphin's `PkgConfig::XRANDR`).
+   - Build loop (11.24, user decision 2026-12-19 after an internal
+     examine pass): some headers are first missed at compile time
+     (Dolphin's unconditional `#include <qpa/qplatformnativeinterface.h>`,
+     in `qt6-base-private-dev` on noble; plain Makefile and autotools
+     projects report a missing `-dev` header only there). When a
+     `build` step that is not a configure step fails, its full output is
+     read for `fatal error: <path>: No such file or directory` (GCC) and
+     `fatal error: '<path>' file not found` (Clang), line by line, each
+     distinct `<path>` once. Each becomes a required `header` need
+     (source `CONFIGURE`, origin `build output`, `path_suffixes` `["**"]`)
+     whose file lookup matches `<path>` at any depth under `usr/include`
+     (the Qt private header is at
+     `usr/include/<arch>/qt6/QtGui/6.4.2/QtGui/qpa/…`). A path is only
+     reported (a warning), never installed, when the working copy (with
+     its build folder, but without the vendored folders the static scan
+     also skips: `Externals`, `third_party`, `vendor` and the others) has
+     a file ending in it (a generated header), when it is absolute or
+     contains `..`. Vendored copies do not count: Dolphin bundles a
+     Windows Qt under `Externals/Qt/` that has the same `qpa/` header,
+     which is not on the Linux include path (live run 2026-12-19),
+     or when the resolver picked its package only by name length or
+     name order ("shortest name", "first by name"); a pick by
+     development package, version, standard path or highest number is
+     kept (noble has the header in both `qtbase5-private-dev` and
+     `qt6-base-private-dev`; "highest number" picks Qt 6). All needs of one failed build go into one reviewed round
+     (`_round_packages` / `_install_round`, as in the configure loop),
+     then the build step runs again. Build rounds are counted apart
+     from configure rounds and capped at 2. Progress rule: no round is
+     made twice for the same path; when the first missing header after
+     a round is one already installed for, the loop stops with a
+     warning that names the header still missing, and the build step
+     fails as usual. Build rounds are recorded in
+     `RunResult.build_rounds` (like `configure_rounds`) and announced as
+     "Build round N: installing …".
+     Other compile errors (`cannot find -l<name>`, undefined
+     references) are out of scope.
+   - Not chosen: a static rule for `Qt6<Module>Private` config needs.
+     Dolphin's `find_package(Qt6 COMPONENTS GuiPrivate)` is inside
+     `if (Qt6_VERSION VERSION_GREATER_EQUAL 6.10.0)`, so on Qt 6.4 the
+     plan's `cmake-config Qt6GuiPrivate` need is a false positive of
+     the static scan; a rule for it would add the right package for the
+     wrong reason. Dolphin still adds `${Qt6Gui_PRIVATE_INCLUDE_DIRS}`
+     on every Qt version, so installing `qt6-base-private-dev` is
+     expected to let the compile find the header (to be confirmed by
+     the live run).
    - Applies to the plan's configure step: `cmake` with `-S`/`-B` or a
      `..`/`.` source argument (not `--build`, `--install`, `-E`, `-P`),
      `meson setup` or `meson <builddir>`, a `configure` script run by
@@ -698,8 +768,12 @@ infrastructure with fakes. Only `cli` prompts or exits.
 8. **Result collector** (`recompt/collect.py`)
    - Compiled: the detector's expected output path when the ecosystem
      defines one (Cargo `target/release/<bin>`, Go `-o`). Otherwise
-     executable files modified after the run started, excluding `.git`,
-     `node_modules`, `.venv`, `venv`, `vendor`, `__pycache__`,
+     executable files modified after the run started, excluding every
+     folder whose name starts with `.` (`.git`, `.venv`, and CMake
+     FetchContent's `.FetchContent`, whose cloned files keep git's
+     execute bit: the 11.15 Dolphin run reported a Game Boy test ROM from
+     there), `_deps` (CMake FetchContent's build folder for other
+     projects), `node_modules`, `venv`, `vendor`, `__pycache__`,
      `target/debug`, every folder named `CMakeFiles` at any depth (CMake
      compiler-probe executables live there, and CI build folders such as
      `build/release` put it below `build/`). When any candidate sits inside a folder named
@@ -899,6 +973,7 @@ class RunResult(BaseModel):
     resolved_needs: list[ResolvedNeed]
     fallback_used: bool          # the README fallback steps ran
     primary_failure: StepResult | None  # the failed main step, when the fallback ran or was declined
+    main_rerun: bool             # the fallback had no build step, so the main steps ran again after it
     prompts_asked: int           # excludes every review
     log_path: str
 ```
@@ -982,6 +1057,7 @@ cli ──> pipeline.run(input, options)
           │   ├─ step failed (exit 1) and plan.fallback_steps?
           │   │     └─ ui.review_fallback(failed, fallback_steps) or --yes  (1 if declined)
           │   │           -> for step in fallback_steps: runner.run(step)  (1 / 6 / 130, once)
+          │   │           -> no build step among them? run the main setup/build steps once more (1 / 6 / 130)
           │   ├─ collect.result(plan) ────────> RunResult         (4)
           │   └─ container? hostlibs.check(programs, runner) ─> [HostLibrary]
           └─ finally: runner.stop(); report.result(); exit code
@@ -1020,6 +1096,22 @@ cli ──> pipeline.run(input, options)
   `--yes` the fallback review is replaced by a notice that the
   fallback steps run. `primary_failure` is also set when the fallback
   review is declined; the result then shows that failure once.
+- Build loop and fallback (11.24): a compile failure that the build
+  loop cannot resolve ends as a normal failed `build` step, so the
+  README fallback (and the 11.20 rerun) applies as before. Each
+  `_run_work` call (main steps, fallback steps, rerun) has its own
+  build-round count. A timeout or Ctrl-C ends the run in any round.
+- Fallback without a build step (11.20, found by the Dolphin run
+  2026-12-19): when the fallback steps contain no `build` step (for
+  example only `git submodule update --init --recursive`), a passed
+  fallback has built nothing. The pipeline then runs the main setup
+  and build steps once more, with the configure loop as before, and
+  sets `main_rerun`. The package installs are not repeated, and a
+  failed rerun does not start the fallback again. The rerun's result
+  is the run's result: passed -> collected as usual, the report says
+  the main steps passed after the fallback steps from the documents;
+  failed -> exit 1, the report shows the first failure, says the
+  fallback steps ran, and shows the rerun's failure as `failed_step`.
 
 ### Error Handling
 

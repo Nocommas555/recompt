@@ -21,12 +21,16 @@ LIBRARY_DIRS = ("usr/lib*", "usr/lib/*")
 CMAKE_DIRS = ("usr/lib*/cmake/*", "usr/lib/*/cmake/*", "usr/share/cmake/*")
 TOOL_DIRS = ("usr/bin", "usr/lib*/*/bin", "usr/lib/*/*/bin")
 CMAKE_NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
+ANY_DEPTH = "**"
+NAME_ONLY_RULES = {"shortest name", "first by name"}
 
 
 def queries_for(need: SystemNeed) -> list[PathQuery]:
     if need.kind == "pkgconfig":
         names = [need.name, f"lib{need.name}"] if need.guess else [need.name]
         return [PathQuery(PKGCONFIG_DIRS, f"{n}.pc") for n in names]
+    if need.kind == "header" and ANY_DEPTH in need.path_suffixes:
+        return [PathQuery(("usr/include",), need.name, any_depth=True)]
     if need.kind == "header":
         return [PathQuery(("usr/include", *(f"usr/include/{s}" for s in need.path_suffixes)), need.name)]
     if need.kind == "library":

@@ -1,6 +1,6 @@
 from recompt.errors import NoPlanError
 from recompt.launch import resolve_launch
-from recompt.detectors.system_needs import merge as merge_needs
+from recompt.detectors.system_needs import merge as merge_needs, with_pkg_config_program
 from recompt.models import BuildPlan, Finding, PlanNote, Requirement, Source, Step, WorkingCopy
 
 PRIORITY = [Source.BUILD_FILE, Source.CI, Source.DOCKERFILE, Source.PROSE]
@@ -215,6 +215,6 @@ def build_plan(
         requirements=requirements,
         targets=[t for f in primary for t in f.targets],
         notes=notes,
-        system_needs=merge_needs([n for f in findings for n in f.system_needs]),
+        system_needs=with_pkg_config_program(merge_needs([n for f in findings for n in f.system_needs])),
         fallback_steps=fallback,
     )

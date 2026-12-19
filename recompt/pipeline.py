@@ -81,6 +81,7 @@ def _requirement(pkg: ProposedPackage) -> Requirement:
 
 
 MAX_CONFIGURE_ROUNDS = 3
+MAX_BUILD_ROUNDS = 2
 _SEGMENT = r"[^\n;&|]*"  # the rest of one shell command, up to the next separator
 _MESON_OTHER = "compile|test|install|configure|dist|introspect|subprojects|wrap|init|rewrite|devenv|env2mfile|format|help"
 CONFIGURE_LINE = re.compile(
@@ -340,7 +341,44 @@ class Pipeline:
             self._fail(step, result)
         self.result.completed_steps.append(step)
 
-    def _install_round(self, step, plan, opts, packages, found, adapter, runner) -> bool:
+    def _run_build(self, step: Step, runner, plan: BuildPlan, opts: RunOptions, base: Path) -> None:
+        """Compile, and after a failure install the packages of headers the compiler could not open (11.24)."""
+        adapter = LINUX_ADAPTERS[self.image.manager]
+        seen: set = set()
+        tried: set[str] = set()
+        rounds = 0
+        while True:
+            result, output = self._execute(step, runner, capture=True)
+            if result.exit_code == 0 or rounds >= MAX_BUILD_ROUNDS:
+                break
+            paths = configure_errors.missing_headers(output)
+            if not paths:
+                break
+            if paths[0] in tried:
+                self.ui.warn(f"The header {paths[0]} is still missing after its package was installed")
+                break
+            needs = configure_errors.build_header_needs(paths, base)
+            provided = [p for p in paths if p not in {n.name for n in needs}]
+            if provided:
+                self.ui.warn("The project should provide these missing headers itself: " + ", ".join(provided))
+            packages, found = self._round_packages(needs, seen, runner, adapter)
+            guessed = [r for r in found if r.rule in resolve.NAME_ONLY_RULES]
+            if guessed:
+                self.ui.warn("Not installed, because no package clearly owns these headers: "
+                             + ", ".join(f"{r.need.name} ({r.package}?)" for r in guessed))
+                found = [r for r in found if r not in guessed]
+                packages = [p for p in packages if p.name in {r.package for r in found}]
+            if not packages or not self._install_round(step, plan, opts, packages, found, adapter, runner,
+                                                       rounds=self.result.build_rounds, label="Build"):
+                break
+            tried.update(r.need.name for r in found)
+            rounds += 1
+        if result.exit_code != 0:
+            self._fail(step, result)
+        self.result.completed_steps.append(step)
+
+    def _install_round(self, step, plan, opts, packages, found, adapter, runner, rounds=None, label="Configure") -> bool:
+        rounds = self.result.configure_rounds if rounds is None else rounds
         names = [p.name for p in packages]
         command = install_step(adapter.install(names), as_root=True, shell="sh")
         proposal = InstallProposal(manager=adapter.name, packages=packages, commands=[command])
@@ -350,8 +388,8 @@ class Pipeline:
         elif not self.ui.review(second, [proposal], found):
             self.result.missing += [_requirement(p) for p in packages]
             return False
-        self.ui.notice(f"Configure round {len(self.result.configure_rounds) + 1}: installing {', '.join(names)}")
-        self.result.configure_rounds.append(names)
+        self.ui.notice(f"{label} round {len(rounds) + 1}: installing {', '.join(names)}")
+        rounds.append(names)
         self._installed.update(names)
         self._run_step(command, runner)
         return True
@@ -361,12 +399,15 @@ class Pipeline:
         for step in steps:
             if loop and is_configure(step):
                 self._run_configure(step, runner, plan, opts, base)
+            elif loop and step.kind == "build":
+                self._run_build(step, runner, plan, opts, base)
             else:
                 self._run_step(step, runner)
 
-    def _fall_back(self, exc: errors.BuildFailedError, runner, plan: BuildPlan, opts: RunOptions, base: Path,
-                   loop: bool) -> None:
-        """Runs the documents' steps once after a failed setup or build step; a timeout or Ctrl-C never gets here."""
+    def _fall_back(self, exc: errors.BuildFailedError, runner, plan: BuildPlan, work: list[Step], opts: RunOptions,
+                   base: Path, loop: bool) -> None:
+        """Runs the documents' steps once after a failed setup or build step; a timeout or Ctrl-C never gets here.
+        Steps without a build step have built nothing, so the main steps run once more after them."""
         failed = self._failure
         if not plan.fallback_steps or failed is None or failed.step.kind not in ("setup", "build"):
             raise exc
@@ -378,6 +419,9 @@ class Pipeline:
         self.result.fallback_used = True
         self.result.failed_step = self.result.error_output = None
         self._run_work(plan.fallback_steps, runner, plan, opts, base, loop)
+        if not any(step.kind == "build" for step in plan.fallback_steps):
+            self.result.main_rerun = True
+            self._run_work(work, runner, plan, opts, base, loop)
 
     def _review(self, plan: BuildPlan, opts: RunOptions) -> None:
         resolved = self.result.resolved_needs
@@ -440,7 +484,7 @@ class Pipeline:
             try:
                 self._run_work(work, runner, plan, opts, Path(copy.path), loop)
             except errors.BuildFailedError as exc:
-                self._fall_back(exc, runner, plan, opts, Path(copy.path), loop)
+                self._fall_back(exc, runner, plan, work, opts, Path(copy.path), loop)
 
             collected = self.collect(plan, copy.path, started, self.host_os)
             if collected.launch is not None:

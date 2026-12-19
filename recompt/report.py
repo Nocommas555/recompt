@@ -87,7 +87,14 @@ def format_fallback_review(failed: StepResult, steps: list[Step]) -> str:
 def format_result(result: RunResult) -> str:
     lines = []
     primary = result.primary_failure if result.fallback_used else None
-    if primary and result.status == "ok":
+    if primary and result.main_rerun and result.status == "ok":
+        lines.append(f"The main step failed first: {command_text(primary.step.command)}; after the fallback steps "
+                     f"from the documents, the main steps passed when run again")
+    elif primary and result.main_rerun:
+        lines.append(f"The main step failed first: {command_text(primary.step.command)}  (from {primary.step.origin})")
+        lines += ["Its last output:", *_output_lines(primary.output_tail)]
+        lines.append("The fallback steps from the documents ran; then the main steps were run again and failed:")
+    elif primary and result.status == "ok":
         lines.append(f"Built with the fallback steps from the documents; the main step failed first: "
                      f"{command_text(primary.step.command)}")
     elif primary:
@@ -109,6 +116,9 @@ def format_result(result: RunResult) -> str:
     if result.configure_rounds:
         lines.append("Installed after configure errors:")
         lines += [f"  round {n}: {', '.join(names)}" for n, names in enumerate(result.configure_rounds, 1)]
+    if result.build_rounds:
+        lines.append("Installed after compile errors:")
+        lines += [f"  round {n}: {', '.join(names)}" for n, names in enumerate(result.build_rounds, 1)]
     if result.missing:
         label = "Would have been installed" if result.status == "no_plan" else "Missing"
         lines.append(f"{label}: " + ", ".join(r.tool for r in result.missing))

@@ -935,7 +935,7 @@
       dpkg records `/usr/lib/…` while ldconfig reports `/lib/…`, fixed
       by the `/usr` retry [live] (2026-11-29)
   - [ ] 11.15 Run the regressions on this machine (Pop!_OS, apt), each
-    with `--yes --timeout 7200`, after 11.17, 11.18 and 11.19 are done
+    with `--yes --timeout 7200`, after 11.17 to 11.24 are done
     [verify: manual-run-claude]
     - Dolphin. Pass: configure gets past the libudev check without a
       manual install, and the plan review (or second review) lists the
@@ -956,8 +956,47 @@
       --user` then failed with exit 127 (no `python` in the container),
       and the report showed both failures. How 11.15 treats a wrong
       package name in a project's README is not decided [live]
-    → Dolphin: run started 2026-12-04 and was stopped before it ended,
-      output not kept; Eglantine not run yet
+    → Dolphin (2026-12-19, at deb8378, README read by Ollama gemma4
+      through a scratch config): libudev check passes. The plan lists
+      `libudev-dev` (from `CMake/FindLIBUDEV.cmake`) and configure
+      prints "libudev found". Configure then fails on `Could NOT find
+      LIBEVDEV (missing: LIBEVDEV_INCLUDE_DIR)` although `libevdev-dev`
+      was installed. Cause: `pkg-config` is not installed in the
+      container ("Could NOT find PkgConfig"), and `FindLIBEVDEV.cmake`
+      finds the header (under `libevdev-1.0/`) only through
+      `pkg_check_modules` hints. The plan had `pkgconfig` needs but no
+      `pkg-config` package. The configure loop added nothing, because
+      `libevdev-dev` was already installed. This build failure is caused
+      by a missing system package, so Dolphin fails 11.15 [live]
+    → Dolphin, same run: false success. The only fallback step was
+      `git submodule update --init --recursive` (setup, no build).
+      It exited 0, so recompt printed "Built with the fallback steps",
+      exited 0 and reported `.FetchContent/mgba/.../01-special/test.gb`
+      (a Game Boy test ROM in the source tree) as the built program.
+      `_fall_back` (`pipeline.py`) treats any passed fallback list as a
+      build, even one with no build step, and the program search does
+      not skip `.FetchContent` or non-executable files [live]
+    → Dolphin after 11.20 to 11.22 (2026-12-19): libudev and libevdev
+      pass; configure fails on `PkgConfig::XRANDR` (optional need not
+      installed, 11.23); exit 1, reported correctly [live]
+    → Dolphin after 11.23 (2026-12-19): configure passes with one
+      configure round (`libxrandr-dev`); the compile fails on the
+      private Qt header `qpa/qplatformnativeinterface.h` (11.24); exit
+      1, reported correctly [live]
+    → Dolphin after 11.24 (2026-12-19): **passes**. The plan review
+      lists `libudev-dev` (from `CMake/FindLIBUDEV.cmake`) and configure
+      gets past the libudev check without a manual install; the build
+      ends with exit 0 and `build/Binaries/dolphin-emu` after two build
+      rounds (`libxrandr-dev`, `qt6-base-private-dev`). Not a clean
+      run: the build folder from earlier runs was reused (next note)
+      [live]
+    → finding (2026-12-19): the cached clone keeps its `build/` folder
+      (with `CMakeCache.txt`) between runs, so a later run of the same
+      project skips configure-stage needs an earlier round installed in
+      another container; runs of one project are not independent. Not
+      yet a subtask; decide whether recompt should start from a clean
+      build folder
+    → Eglantine not run yet
   - [ ] 11.16 User runs one CMake project with a pkg-config dependency
     on a Fedora or Arch host (or a Fedora/Arch VM), if one is available;
     otherwise record that dnf and pacman were checked only by the 11.6
@@ -1045,6 +1084,105 @@
       `CONFIGURE_LINE`)
     - [X] h. Tests for the untested branches: probe timeout, declined
       probe round before the first configure, failing install round
+  - [X] 11.20 Write tests, then stop a fallback with no build step from
+    counting as a build: when the main steps fail and the fallback
+    steps contain no `build` step, recompt runs the fallback steps and
+    then runs the plan's build steps (configure and compile, from the
+    build files) once more, with the configure loop still active (so a
+    fallback that only does setup, such as `git submodule update`, can
+    unblock the build). The package installs from the plan review are
+    not repeated. If the rerun fails, the result is that failure, not
+    exit 0.
+    A fallback list that has a build step works as today.
+    `RunResult.main_rerun` tells the report which wording to use. The
+    design's README fallback section is amended first (`pipeline.py`
+    `_fall_back`, `models.py`, `report.py`) [verify: auto-test]
+    - Found by the 11.15 Dolphin run (2026-12-19): the only fallback
+      step was `git submodule update --init --recursive`; recompt exited
+      0 and reported a test ROM as the program
+    → design rule "Fallback without a build step" added; 640 passed,
+      0 failed (2026-12-19)
+    → live, Dolphin `--yes`: configure failed, the submodule step ran,
+      configure ran again and failed on LIBEVDEV (11.21); exit 1 with
+      "then the main steps were run again and failed", apt install ran
+      once [live] (2026-12-19)
+  - [X] 11.21 Write tests, then install the pkg-config program: when
+    the plan has a `pkgconfig` need that is not a guess (from
+    `pkg_check_modules` / `pkg_search_module`, meson `dependency()` or a
+    configure error), the planner adds one required `tool` `pkg-config`
+    need, which the resolver turns into the package that owns
+    `/usr/bin/pkg-config` on each manager. In the configure loop, a
+    required CMake `Could NOT find` error in output that also has a
+    `-- Could NOT find PkgConfig` status line gives the same need
+    (`planner.py`, `detectors/system_needs.py`, `configure_errors.py`)
+    [verify: auto-test]
+    - Found by the 11.15 Dolphin run: `libevdev-dev` was installed, but
+      `FindLIBEVDEV.cmake` finds the header under `libevdev-1.0/` only
+      through `pkg_check_modules` hints, and no `pkg-config` was in the
+      container
+    → 645 passed, 0 failed (2026-12-19)
+    → live, Dolphin `--yes`: the plan resolves `tool pkg-config` to
+      apt `pkgconf` (only candidate), CMake finds `/usr/bin/pkg-config`
+      and the LIBEVDEV check passes; configure now stops later, see
+      11.23 [live] (2026-12-19)
+  - [X] 11.23 Write tests, then read CMake's "links to: PkgConfig::<PREFIX>
+    but the target was not found" error in the configure loop: find
+    the project's `pkg_check_modules(<PREFIX> …)` /
+    `pkg_search_module(<PREFIX> …)` call and make its modules required
+    `pkgconfig` needs for the next round (`configure_errors.py`,
+    `detectors/system_needs.py`) [verify: auto-test]
+    - Found by the 11.15 Dolphin run (2026-12-19, after 11.21):
+      `Source/Core/UICommon/CMakeLists.txt:51` links
+      `PkgConfig::XRANDR`; the plan listed `pkgconfig xrandr` as
+      optional, so `libxrandr-dev` was not installed and the CMake
+      generate step failed
+    → 648 passed, 0 failed (2026-12-19)
+    → live, Dolphin `--yes`: configure round 1 installed
+      `libxrandr-dev`, configure passed and the compile started; the
+      compile then fails, see 11.24 [live] (2026-12-19)
+  - [X] 11.24 Write tests, then add the build loop (design 6b "Build
+    loop", Pipeline rules "Build loop and fallback"): when a non-configure
+    `build` step fails, read `fatal error: <path>: No such file or
+    directory` lines into required `header` needs (suffix lookup under
+    `usr/include`); skip and only report paths the project or build
+    folder provides, absolute or `..` paths, and paths with no single
+    owning package; one reviewed round per failed build, then rerun the
+    build step; build rounds capped at 2, counted apart from configure
+    rounds, per `_run_work` call; never two rounds for the same path,
+    and stop with a report naming the installed package when the same
+    header is still missing (`configure_errors.py`, `pipeline.py`,
+    `pkgmgr/resolve.py`, `report.py`) [verify: auto-test]
+    - Decided 2026-12-19 after an internal examine pass (no prior-art
+      pass, by user choice): option A; a static `Qt6<Module>Private`
+      rule was not chosen, because Dolphin's GuiPrivate request is
+      guarded by Qt >= 6.10 and the plan's need is a false positive
+    → any-depth header lookup under `usr/include`; vendored folders do
+      not count as the project providing a header (the first live run
+      skipped the Qt header because of Dolphin's bundled Windows Qt in
+      `Externals/Qt/`); 659 passed, 0 failed (2026-12-19)
+    → live, Dolphin `--yes`: build round 1 installed `libxrandr-dev`
+      for `X11/extensions/Xrandr.h`, round 2 `qt6-base-private-dev`
+      for `qpa/qplatformnativeinterface.h`; exit 0 with
+      `build/Binaries/dolphin-emu` (ELF x86-64); the examine pass's
+      claim that the package would not help was wrong (Dolphin adds
+      `${Qt6Gui_PRIVATE_INCLUDE_DIRS}`) [live] (2026-12-19)
+    → dnf any-depth glob (`*` matching across folders) checked only by
+      the unit test [simulated: no Fedora host]
+    - Found by the 11.15 Dolphin run (2026-12-19, after 11.23):
+      `Source/Core/DolphinQt/MainWindow.cpp:35` includes
+      `qpa/qplatformnativeinterface.h`; the plan listed
+      `cmake-config Qt6GuiPrivate: no package found`
+  - [X] 11.22 Write tests, then make program detection skip every folder
+    whose name starts with `.` (`.FetchContent` and others) and `_deps`.
+    Files without the execute bit and an empty result (exit 4) are
+    already handled (`collect.py`) [verify: auto-test]
+    - Found by the 11.15 Dolphin run: `.FetchContent/mgba/cinema/gb/
+      blargg/cpu_instrs/01-special/test.gb` was reported as the built
+      program
+    → 646 passed, 0 failed (2026-12-19)
+    → live: the program scan of the cached Dolphin clone, from just
+      before the ROM's modification time, finds no candidate (the old
+      rules returned the ROM) [live] (2026-12-19)
 
 - [ ] 10.0 **User Story:** As a maintainer, I want end-to-end tests on
   all three OSes, a pinned benchmark set and a README so that success

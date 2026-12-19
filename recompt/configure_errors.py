@@ -1,7 +1,15 @@
+import os
 import re
 from pathlib import Path
 
-from recompt.detectors.system_needs import BUILTIN_MODULES, TOOL_MODULES, find_package_needs
+from recompt.pkgmgr.resolve import ANY_DEPTH
+from recompt.detectors.system_needs import (
+    BUILTIN_MODULES,
+    TOOL_MODULES,
+    VENDORED,
+    find_package_needs,
+    pkg_prefix_needs,
+)
 from recompt.models import Source, SystemNeed
 
 ORIGIN = "configure output"
@@ -18,11 +26,39 @@ PKGCONFIG_MISSING = re.compile(r"^(?!--).*?(?:Package '([^']+)', required by '[^
 CMAKE_PKG_REQUIRED = re.compile(r"The following required packages were not found:\n\s*\n((?:[ \t]+- .+\n?)+)")
 CMAKE_PKG_ITEM = re.compile(r"^[ \t]+- ([^\s<>=!]+)", re.M)
 MESON_MISSING = re.compile(r'Dependency "([^"]+)" not found')
+PKGCONFIG_STATUS_MISSING = re.compile(r"^-- Could NOT find PkgConfig\b", re.M)
+PKGCONFIG_TARGET_MISSING = re.compile(r"links to:\s+PkgConfig::(\w+)\s+but the target was not found")
 FAILED_CHECK = re.compile(r"^checking .*\.\.\. no$")
 HEADER_MISSING = re.compile(r"^checking for ([\w./+-]+\.h(?:pp)?)\.\.\. no$")
 CONFIGURE_ERROR = re.compile(r"^configure: error:(.*)")
 PYTHON_MODULES = {"python", "python3"}
 PYTHON_DEVELOPMENT = re.compile(r"\bDevelopment\b|_INCLUDE_DIRS?\b|_LIBRAR(?:Y|IES)\b")
+
+
+COMPILE_MISSING = re.compile(r"fatal error: (?:'([^']+)' file not found|(\S+): No such file or directory)")
+BUILD_ORIGIN = "build output"
+
+
+def missing_headers(output: str) -> list[str]:
+    """Headers a compiler could not open, in order, once each; absolute and `..` paths are left out."""
+    paths = [m.group(1) or m.group(2) for m in COMPILE_MISSING.finditer(output)]
+    return [p for p in dict.fromkeys(paths) if not p.startswith("/") and ".." not in Path(p).parts]
+
+
+def _project_files(base: Path) -> list[str]:
+    files = []
+    for folder, dirs, names in os.walk(base):
+        dirs[:] = [d for d in dirs if d != ".git" and d.lower() not in VENDORED]
+        rel = Path(folder).relative_to(base).as_posix()
+        files += [f"/{rel}/{n}" if rel != "." else f"/{n}" for n in names]
+    return files
+
+
+def build_header_needs(paths: list[str], base: Path) -> list[SystemNeed]:
+    """Required header needs for compiler misses the working copy (and its build folder) cannot provide."""
+    files = _project_files(base) if paths else []
+    return [SystemNeed(kind="header", name=p, path_suffixes=[ANY_DEPTH], source=Source.CONFIGURE, origin=BUILD_ORIGIN)
+            for p in paths if not any(f.endswith("/" + p) for f in files)]
 
 
 def _need(kind: str, name: str, guess: bool = False) -> SystemNeed:
@@ -136,6 +172,11 @@ def parse(output: str, base: Path) -> list[SystemNeed]:
     needs += [_need("pkgconfig", m.group(1) or m.group(2)) for m in PKGCONFIG_MISSING.finditer(output)]
     needs += [_need("pkgconfig", m.group(1)) for m in MESON_MISSING.finditer(output)]
     needs += _headers(output.splitlines())
+    for match in PKGCONFIG_TARGET_MISSING.finditer(output):
+        needs += [n.model_copy(update={"source": Source.CONFIGURE, "origin": ORIGIN})
+                  for n in pkg_prefix_needs(base, match.group(1))]
+    if needs and PKGCONFIG_STATUS_MISSING.search(output):
+        needs.append(_need("tool", "pkg-config"))
     unique: dict[tuple[str, str], SystemNeed] = {}
     for need in needs:
         unique.setdefault((need.kind, need.name), need)

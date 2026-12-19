@@ -168,6 +168,15 @@ def test_queries_are_anchored(path):
     assert not any(q.matches(path) for q in queries)
 
 
+def test_a_build_output_header_matches_at_any_depth_under_usr_include_only():
+    [query] = queries_for(need("header", "qpa/qplatformnativeinterface.h", path_suffixes=["**"]))
+    assert query.matches("/usr/include/x86_64-linux-gnu/qt6/QtGui/6.4.2/QtGui/qpa/qplatformnativeinterface.h")
+    assert query.matches("/usr/include/qpa/qplatformnativeinterface.h")
+    assert not query.matches("/usr/share/qt6/qpa/qplatformnativeinterface.h")
+    assert not query.matches("/usr/include/x/myqpa/qplatformnativeinterface.h")
+    assert all(g.startswith("/usr/include/") and g.endswith("/qpa/qplatformnativeinterface.h") for g in query.globs())
+
+
 def test_guessed_builtin_module_searches_both_pc_names():
     queries = queries_for(need("pkgconfig", "zlib", guess=True))
     assert any(q.matches("/usr/lib/x86_64-linux-gnu/pkgconfig/zlib.pc") for q in queries)

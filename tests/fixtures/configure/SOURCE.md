@@ -14,3 +14,5 @@ full output of a configure step that failed on a missing system package:
 | `autotools_pkg.log` | `PKG_CHECK_MODULES([UDEV], [libudev])` | libudev `.pc` |
 | `autotools_header.log` | `AC_CHECK_HEADER([zlib.h], [], [AC_MSG_ERROR(...)])` | zlib.h |
 | `cmake_pkgconfig_tool.log` | `find_package(PkgConfig REQUIRED)`; recorded 2026-12-04 by a live recompt run (CMake 4.5 from pip) | pkg-config program |
+| `dolphin_pkgconfig_target.log` | Dolphin's generate step: `target_link_libraries(... PkgConfig::XRANDR)` after an optional `pkg_check_modules(XRANDR xrandr IMPORTED_TARGET)` that found nothing; recorded 2026-12-19 by a live recompt run (CMake 4.5 from pip), output shortened to the error | xrandr `.pc` |
+| `dolphin_libevdev_no_pkgconfig.log` | Dolphin's configure with `libevdev-dev` installed but no pkg-config: optional `find_package(PkgConfig)`, then `FindLIBEVDEV.cmake` fails; recorded 2026-12-19 by a live recompt run (CMake 4.5 from pip) | pkg-config program |

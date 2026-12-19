@@ -6,6 +6,8 @@ from recompt.configure_errors import (
     PROBE_CMAKE,
     PROBE_DIR,
     PROBE_FILE,
+    build_header_needs,
+    missing_headers,
     parse,
     probe_command,
     probe_needs,
@@ -58,6 +60,59 @@ def test_recorded_failures_give_their_missing_package(tmp_path, name, expected):
 def test_tool_modules_that_are_not_found_become_tool_needs(tmp_path, module, program):
     output = f"  Could NOT find {module} (missing: {module.upper()}_EXECUTABLE)\n"
     assert kinds(parse(output, tmp_path)) == {("tool", program)}
+
+
+def test_a_required_find_failing_while_pkg_config_is_missing_also_needs_the_pkg_config_program(tmp_path):
+    needs = kinds(parse(log("dolphin_libevdev_no_pkgconfig"), tmp_path))
+    assert ("tool", "pkg-config") in needs and ("cmake-config", "LIBEVDEV") in needs
+
+
+def test_a_missing_imported_pkg_config_target_makes_its_modules_required(tmp_path):
+    (tmp_path / "CMakeLists.txt").write_text(
+        "if(ENABLE_X11)\n  pkg_check_modules(X11 x11 IMPORTED_TARGET)\n  if(X11_FOUND)\n"
+        "    pkg_check_modules(XRANDR xrandr IMPORTED_TARGET)\n  endif()\nendif()\nadd_subdirectory(src)\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "CMakeLists.txt").write_text("target_link_libraries(ui PUBLIC PkgConfig::XRANDR)\n")
+    needs = parse(log("dolphin_pkgconfig_target"), tmp_path)
+    assert kinds(needs) == {("pkgconfig", "xrandr")}
+    assert needs[0].required and needs[0].source == Source.CONFIGURE
+
+
+def test_a_missing_pkg_config_target_the_project_does_not_declare_gives_no_need(tmp_path):
+    (tmp_path / "CMakeLists.txt").write_text("pkg_check_modules(OTHER libother)\n")
+    assert parse(log("dolphin_pkgconfig_target"), tmp_path) == []
+
+
+GCC_MISSING = ("/src/Source/Core/DolphinQt/MainWindow.cpp:35:10: fatal error: qpa/qplatformnativeinterface.h: "
+               "No such file or directory\n   35 | #include <qpa/qplatformnativeinterface.h>\n")
+
+
+def test_missing_headers_are_read_from_gcc_and_clang_output_once_each_in_order():
+    output = (GCC_MISSING + "x.c:1:10: fatal error: 'zlib.h' file not found\n" + GCC_MISSING
+              + "y.c:2:10: fatal error: /opt/abs.h: No such file or directory\n"
+              + "z.c:3:10: fatal error: ../up/gen.h: No such file or directory\n")
+    assert missing_headers(output) == ["qpa/qplatformnativeinterface.h", "zlib.h"]
+
+
+def test_build_header_needs_search_any_depth_and_skip_headers_the_project_has(tmp_path):
+    (tmp_path / "build" / "gen").mkdir(parents=True)
+    (tmp_path / "build" / "gen" / "config.h").write_text("")
+    needs = build_header_needs(["qpa/qplatformnativeinterface.h", "config.h", "gen/config.h"], tmp_path)
+    assert [(n.kind, n.name, n.path_suffixes) for n in needs] == [("header", "qpa/qplatformnativeinterface.h", ["**"])]
+    assert needs[0].required and needs[0].source == Source.CONFIGURE and needs[0].origin == "build output"
+
+
+def test_a_header_only_in_a_vendored_folder_is_still_searched(tmp_path):
+    bundled = tmp_path / "Externals" / "Qt" / "Qt6.8.3" / "x64" / "include" / "QtGui" / "6.8.3" / "QtGui" / "qpa"
+    bundled.mkdir(parents=True)
+    (bundled / "qplatformnativeinterface.h").write_text("")
+    needs = build_header_needs(["qpa/qplatformnativeinterface.h"], tmp_path)
+    assert [n.name for n in needs] == ["qpa/qplatformnativeinterface.h"]
+
+
+def test_a_missing_pkg_config_status_line_alone_is_not_a_need(tmp_path):
+    output = "-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE) \n-- Configuring done\n"
+    assert parse(output, tmp_path) == []
 
 
 def test_threads_not_found_is_not_a_package(tmp_path):

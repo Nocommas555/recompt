@@ -74,6 +74,14 @@ def test_candidates_outside_bin_are_kept_when_no_bin_folder_has_one(tmp_path):
     assert got.programs == [str(tmp_path / "out/app"), str(tmp_path / "out/helper")]
 
 
+def test_fetched_dependencies_and_dot_folders_are_skipped(tmp_path):
+    write_exe(tmp_path / ".FetchContent/mgba/cinema/gb/blargg/cpu_instrs/01-special/test.gb")
+    write_exe(tmp_path / ".cache/tool")
+    write_exe(tmp_path / "build/_deps/fmt-build/fmt-test")
+    with pytest.raises(NoRunnableOutputError):
+        collect(compiled(), tmp_path, 0, "linux")
+
+
 def test_no_program_is_an_error(tmp_path):
     with pytest.raises(NoRunnableOutputError):
         collect(compiled(), tmp_path, 0, "linux")

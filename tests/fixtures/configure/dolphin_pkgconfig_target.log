@@ -1,0 +1,18 @@
+-- Found Qt version 6.4.2
+-- Could NOT find Gettext (missing: GETTEXT_MSGMERGE_EXECUTABLE GETTEXT_MSGFMT_EXECUTABLE)
+-- Configuring done (30.5s)
+CMake Error at Source/Core/UICommon/CMakeLists.txt:51 (target_link_libraries):
+  Target "uicommon" links to:
+
+    PkgConfig::XRANDR
+
+  but the target was not found.  Possible reasons include:
+
+    * There is a typo in the target name.
+    * A find_package call is missing for an IMPORTED target.
+    * An ALIAS target is missing.
+
+
+
+-- Generating done (0.6s)
+CMake Generate step failed.  Build files cannot be regenerated correctly.

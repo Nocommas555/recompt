@@ -105,6 +105,13 @@ def test_configure_rounds_are_listed_in_the_result():
     assert "round 1: zlib1g-dev" in text and "round 2: libsdl2-dev, libpng-dev" in text
 
 
+def test_build_rounds_are_listed_apart_from_configure_rounds():
+    result = RunResult(status="ok", program_path="/w/t", build_rounds=[["qt6-base-private-dev"]])
+    text = format_result(result)
+    assert "Installed after compile errors:" in text and "round 1: qt6-base-private-dev" in text
+    assert "configure errors" not in text
+
+
 README_MAKE = st("build", "make", Source.PROSE, "README.md")
 
 
@@ -133,6 +140,23 @@ def test_a_failed_fallback_shows_both_failures():
     text = format_result(result)
     assert "cmake --build build" in text and "cannot find -lfoo" in text
     assert "make" in text and "No rule to make target" in text
+
+
+def test_a_passed_rerun_after_a_setup_only_fallback_says_the_main_steps_built_it():
+    primary = StepResult(step=st("build", ["cmake", "-S", ".", "-B", "build"]), exit_code=1, output_tail="no submodule")
+    result = RunResult(status="ok", program_path="/w/t", fallback_used=True, main_rerun=True, primary_failure=primary)
+    text = format_result(result)
+    assert "Built with the fallback steps" not in text
+    assert "main steps passed when run again" in text and "cmake -S . -B build" in text and "/w/t" in text
+
+
+def test_a_failed_rerun_after_a_setup_only_fallback_does_not_blame_the_fallback_steps():
+    primary = StepResult(step=st("build", ["cmake", "-S", ".", "-B", "build"]), exit_code=1, output_tail="no submodule")
+    result = RunResult(status="build_failed", fallback_used=True, main_rerun=True, primary_failure=primary,
+                       failed_step=primary.step, error_output="Could NOT find LIBEVDEV")
+    text = format_result(result)
+    assert "fallback steps from the documents failed" not in text
+    assert "main steps were run again and failed" in text and "Could NOT find LIBEVDEV" in text
 
 
 def test_a_declined_fallback_shows_the_failure_once():

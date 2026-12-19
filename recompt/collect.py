@@ -5,7 +5,7 @@ from pathlib import Path
 from recompt.errors import NoRunnableOutputError
 from recompt.models import BuildPlan
 
-EXCLUDED_NAMES = {".git", "node_modules", ".venv", "venv", "vendor", "__pycache__", "CMakeFiles"}
+EXCLUDED_NAMES = {"node_modules", "venv", "vendor", "__pycache__", "CMakeFiles", "_deps"}
 EXCLUDED_PATHS = ("target/debug",)
 LIBRARY_SUFFIXES = (".so", ".dylib", ".dll", ".a", ".o")
 
@@ -30,7 +30,8 @@ def _scan(root: Path, since: float, host_os: str) -> list[str]:
         rel = Path(folder).relative_to(root).as_posix()
         dirs[:] = [
             d for d in dirs
-            if d not in EXCLUDED_NAMES and f"{rel}/{d}".removeprefix("./") not in EXCLUDED_PATHS
+            if not d.startswith(".") and d not in EXCLUDED_NAMES
+            and f"{rel}/{d}".removeprefix("./") not in EXCLUDED_PATHS
         ]
         for name in files:
             path = Path(folder) / name

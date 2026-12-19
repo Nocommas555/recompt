@@ -1,0 +1,37 @@
+CMake Warning (deprecated) at CMakeLists.txt:6 (cmake_policy):
+  The OLD behavior for policy CMP0080 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Using GCC 13.3.0
+-- Detected architecture: x86_64
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE)
+CMake Warning at CMakeLists.txt:509 (message):
+  X11 support enabled but not found.  This build will not support X11.
+
+
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE)
+-- Could NOT find EGL (missing: EGL_INCLUDE_DIRS EGL_LIBRARIES)
+CMake Warning at CMakeLists.txt:519 (message):
+  EGL support enabled but not found.  This build will not support EGL.
+
+
+-- Could NOT find FFmpeg (missing: FFmpeg_INCLUDE_avcodec FFmpeg_LIBRARY_avcodec FFmpeg_INCLUDE_avformat FFmpeg_LIBRARY_avformat FFmpeg_INCLUDE_avutil FFmpeg_LIBRARY_avutil FFmpeg_INCLUDE_swresample FFmpeg_LIBRARY_swresample FFmpeg_INCLUDE_swscale FFmpeg_LIBRARY_swscale avcodec avformat avutil swresample swscale)
+-- libav/ffmpeg not found, disabling AVI frame dumps
+-- libudev found, enabling hardware database
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE)
+CMake Error at /opt/recompt/tools/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/FindPackageHandleStandardArgs.cmake:290 (message):
+  Could NOT find LIBEVDEV (missing: LIBEVDEV_INCLUDE_DIR)
+Call Stack (most recent call first):
+  /opt/recompt/tools/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/FindPackageHandleStandardArgs.cmake:654 (_FPHSA_FAILURE_MESSAGE)
+  CMake/FindLIBEVDEV.cmake:30 (find_package_handle_standard_args)
+  CMakeLists.txt:564 (find_package)
+
+
+-- Configuring incomplete, errors occurred!

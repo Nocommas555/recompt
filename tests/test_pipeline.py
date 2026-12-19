@@ -293,7 +293,56 @@ def test_failed_main_step_is_reviewed_and_the_fallback_steps_run_once():
     assert failed.step.command == CARGO and failed.exit_code == 2 and "boom" in failed.output_tail
     assert [s.command for s in steps] == ["./autogen.sh", "make"]
     assert result.status == "ok" and result.fallback_used and result.primary_failure.step.command == CARGO
-    assert result.failed_step is None and result.prompts_asked == 0
+    assert result.failed_step is None and result.prompts_asked == 0 and not result.main_rerun
+
+
+SUBMODULES = "git submodule update --init --recursive"
+SETUP_ONLY_FALLBACK = COMPILED.model_copy(update={"fallback_steps": [
+    st("setup", SUBMODULES, source=Source.PROSE, origin="README.md")]})
+
+
+def fail_main_times(runner, times):
+    original, failures = runner.run, {"left": times}
+
+    def run(step):
+        result = original(step)
+        if step.command == CARGO and failures["left"]:
+            failures["left"] -= 1
+            return result.model_copy(update={"exit_code": 2, "output_tail": "error: submodule missing"})
+        return result
+
+    runner.run = run
+
+
+def test_a_fallback_without_a_build_step_runs_the_main_steps_again_and_their_result_counts():
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=SETUP_ONLY_FALLBACK)
+    fail_main_times(runner, 1)
+    result = p.run(opts())
+    assert [s.command for s in runner.ran if s.kind in ("setup", "build")] == [CARGO, SUBMODULES, CARGO]
+    assert result.status == "ok" and result.fallback_used and result.main_rerun
+    assert result.primary_failure.step.command == CARGO and result.failed_step is None
+
+
+def test_a_failed_rerun_after_a_setup_only_fallback_is_exit_1_and_does_not_fall_back_again():
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=SETUP_ONLY_FALLBACK)
+    fail_main_times(runner, 2)
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    result = exc.value.result
+    assert exc.value.exit_code == 1 and ui.events.count("review_fallback") == 1
+    assert [s.command for s in runner.ran if s.kind in ("setup", "build")] == [CARGO, SUBMODULES, CARGO]
+    assert result.fallback_used and result.main_rerun and result.failed_step.command == CARGO
+    assert "submodule missing" in result.error_output
+
+
+def test_the_rerun_after_a_setup_only_fallback_does_not_repeat_the_package_installs():
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=SETUP_ONLY_FALLBACK)
+    fail_main_times(runner, 1)
+    p.run(opts())
+    assert len([s for s in runner.ran if s.kind == "install"]) == 1
 
 
 def test_yes_approves_the_fallback_without_asking():
@@ -755,6 +804,116 @@ def make_configuring(ui, attempts, packages=PACKAGES, host_os="linux"):
 
 def installs(runner):
     return [s.command for s in runner.ran if s.kind == "install"]
+
+
+def no_header(path):
+    return f"src/a.cpp:1:10: fatal error: {path}: No such file or directory\ncompilation terminated.\n"
+
+
+class BuildRunner(ConfigureRunner):
+    """Configure passes; plays one scripted (exit code, output) per build attempt."""
+
+    def __init__(self, events, builds, on_output):
+        super().__init__(events, [], on_output)
+        self.builds, self.compiles = list(builds), 0
+
+    def run(self, step):
+        if step.command != CMAKE_BUILD.command:
+            return super().run(step)
+        self.ran.append(step)
+        self.events.append("run:compile")
+        self.compiles += 1
+        code, text = self.builds.pop(0) if self.builds else (0, "[100%] Built target app")
+        for line in text.splitlines():
+            self.on_output(line)
+        return StepResult(step=step, exit_code=code, output_tail=text[-200:])
+
+
+HEADER_PACKAGES = {"qplatformnativeinterface": "qt6-base-private-dev", "zlib.h": "zlib1g-dev", "png.h": "libpng-dev",
+                   "tiff.h": "libtiff-dev"}
+
+
+def make_building(ui, builds, rule="highest number", copy=None):
+    plan = BuildPlan(project_kind="compiled", steps=[CONFIGURE, CMAKE_BUILD])
+    p, _, _ = make(ui, plan=plan, proposals=(), copy=copy)
+    holder, searched = {}, []
+
+    def make_runner(**kw):
+        holder["runner"] = BuildRunner(ui.events, builds, kw["on_output"])
+        return holder["runner"]
+
+    def resolve_needs(needs, capture, adapter):
+        searched.append([(n.kind, n.name, n.path_suffixes) for n in needs])
+        found = []
+        for need in needs:
+            package = next((pkg for key, pkg in HEADER_PACKAGES.items() if key in need.name), None)
+            found.append(ResolvedNeed(need=need, package=package, rule=rule if package else "not found"))
+        return found, []
+
+    p.make_runner, p.resolve_needs = make_runner, resolve_needs
+    p.host_check = lambda *args: ([], [])
+    return p, holder, searched
+
+
+QPA = "qpa/qplatformnativeinterface.h"
+
+
+def test_a_missing_header_at_compile_time_is_installed_in_a_build_round_and_the_build_runs_again():
+    ui = FakeUI()
+    p, holder, searched = make_building(ui, [(2, no_header(QPA))])
+    result = p.run(opts())
+    runner = holder["runner"]
+    assert searched == [[("header", QPA, ["**"])]]
+    assert installs(runner) == [dnf.ADAPTER.install(["qt6-base-private-dev"])]
+    assert runner.compiles == 2 and result.status == "ok"
+    assert result.build_rounds == [["qt6-base-private-dev"]] and result.configure_rounds == []
+    assert any(n.startswith("Build round 1: installing qt6-base-private-dev") for n in ui.notices)
+
+
+def test_all_missing_headers_of_one_compile_go_into_one_round():
+    ui = FakeUI()
+    p, holder, _ = make_building(ui, [(2, no_header("zlib.h") + no_header("png.h"))])
+    result = p.run(opts())
+    assert result.build_rounds == [["zlib1g-dev", "libpng-dev"]] and holder["runner"].compiles == 2
+
+
+def test_the_same_header_missing_after_its_round_stops_the_loop_with_a_warning():
+    ui = FakeUI()
+    p, holder, _ = make_building(ui, [(2, no_header(QPA)), (2, no_header(QPA))])
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    assert exc.value.exit_code == 1 and holder["runner"].compiles == 2
+    assert exc.value.result.build_rounds == [["qt6-base-private-dev"]]
+    assert any(QPA in w and "still" in w for w in ui.warnings)
+
+
+def test_build_rounds_stop_at_two():
+    ui = FakeUI()
+    p, holder, _ = make_building(ui, [(2, no_header("zlib.h")), (2, no_header("png.h")), (2, no_header("tiff.h"))])
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert holder["runner"].compiles == 3 and len(installs(holder["runner"])) == 2
+
+
+def test_a_package_picked_only_by_name_order_is_reported_not_installed():
+    ui = FakeUI()
+    p, holder, _ = make_building(ui, [(2, no_header(QPA))], rule="first by name")
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert installs(holder["runner"]) == [] and holder["runner"].compiles == 1
+    assert any(QPA in w for w in ui.warnings)
+
+
+def test_a_header_the_working_copy_provides_is_reported_not_searched(tmp_path):
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "config.h").write_text("")
+    ui = FakeUI()
+    copy = WorkingCopy(path=str(tmp_path), in_place=False, url="u")
+    p, holder, searched = make_building(ui, [(2, no_header("config.h"))], copy=copy)
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert searched == [] and installs(holder["runner"]) == []
+    assert any("config.h" in w for w in ui.warnings)
 
 
 def test_failed_configure_is_read_resolved_reviewed_installed_and_run_again():
