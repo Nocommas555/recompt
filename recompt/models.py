@@ -181,5 +181,7 @@ class RunResult(BaseModel):
     missing: list[Requirement] = Field(default_factory=list)
     missing_host_libraries: list[HostLibrary] = Field(default_factory=list)
     resolved_needs: list[ResolvedNeed] = Field(default_factory=list)
+    fallback_used: bool = False
+    primary_failure: StepResult | None = None
     prompts_asked: int = 0
     log_path: str = ""

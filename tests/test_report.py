@@ -8,6 +8,7 @@ from recompt.models import (
     RunResult,
     Source,
     Step,
+    StepResult,
     SystemNeed,
 )
 from recompt.report import RunLog, format_plan, format_result
@@ -102,6 +103,42 @@ def test_configure_rounds_are_listed_in_the_result():
     result = RunResult(status="ok", program_path="/w/t", configure_rounds=[["zlib1g-dev"], ["libsdl2-dev", "libpng-dev"]])
     text = format_result(result)
     assert "round 1: zlib1g-dev" in text and "round 2: libsdl2-dev, libpng-dev" in text
+
+
+README_MAKE = st("build", "make", Source.PROSE, "README.md")
+
+
+def test_plan_lists_fallback_steps_as_used_only_if_the_main_steps_fail():
+    text = format_plan(PLAN.model_copy(update={"fallback_steps": [README_MAKE]}), [])
+    heading = text.index("used only if the main steps fail")
+    [fallback] = [line for line in text.splitlines()[text[:heading].count("\n") + 1:] if line.strip().startswith("build")]
+    assert "make" in fallback and "README.md" in fallback and "LLM" in fallback
+
+
+def test_plan_without_fallback_steps_has_no_fallback_section():
+    assert "used only if" not in format_plan(PLAN, [])
+
+
+def test_result_built_by_the_fallback_names_the_main_failure():
+    primary = StepResult(step=st("build", ["cmake", "--build", "build"]), exit_code=2, output_tail="ld: cannot find -lfoo")
+    result = RunResult(status="ok", program_path="/w/t", fallback_used=True, primary_failure=primary)
+    text = format_result(result)
+    assert "fallback" in text.lower() and "cmake --build build" in text and "/w/t" in text
+
+
+def test_a_failed_fallback_shows_both_failures():
+    primary = StepResult(step=st("build", ["cmake", "--build", "build"]), exit_code=2, output_tail="ld: cannot find -lfoo")
+    result = RunResult(status="build_failed", fallback_used=True, primary_failure=primary,
+                       failed_step=README_MAKE, error_output="make: *** No rule to make target")
+    text = format_result(result)
+    assert "cmake --build build" in text and "cannot find -lfoo" in text
+    assert "make" in text and "No rule to make target" in text
+
+
+def test_a_declined_fallback_shows_the_failure_once():
+    primary = StepResult(step=st("build", ["make"]), exit_code=2, output_tail="boom")
+    result = RunResult(status="build_failed", primary_failure=primary, failed_step=primary.step, error_output="boom")
+    assert format_result(result).count("boom") == 1
 
 
 def test_declined_plan_result_lists_the_packages_that_would_have_been_installed():

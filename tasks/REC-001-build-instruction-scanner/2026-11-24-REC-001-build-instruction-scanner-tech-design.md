@@ -1014,7 +1014,12 @@ cli ──> pipeline.run(input, options)
   succeeds, the result is collected as usual and the report says the
   README steps were used; when it fails, the report shows both
   failures (`primary_failure` and `failed_step`). No fallback steps ->
-  the first failure stands, as before.
+  the first failure stands, as before. Only a failed `setup` or
+  `build` step starts the fallback: a failed install step (from the
+  dependency proposal or a configure-loop round) does not. With
+  `--yes` the fallback review is replaced by a notice that the
+  fallback steps run. `primary_failure` is also set when the fallback
+  review is declined; the result then shows that failure once.
 
 ### Error Handling
 

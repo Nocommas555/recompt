@@ -946,6 +946,18 @@
       GUI is not checked (no display in the container).
     - Eglantine. Pass: exit 0 and the reported program is
       `bin/eglantine`.
+    → m64py (2026-12-04; no Claude credentials, so the README was read by
+      local Ollama gemma4 through a scratch config): check fails. The
+      README names apt package `qttools6-dev-tools`, which Ubuntu noble
+      does not have (`qt6-l10n-tools` installs
+      `/usr/lib/qt6/bin/lrelease`, where m64py's `setup.py` looks);
+      recompt refused the name, so `pip install .` stopped on the
+      missing `lrelease`. The README fallback `python -m pip install .
+      --user` then failed with exit 127 (no `python` in the container),
+      and the report showed both failures. How 11.15 treats a wrong
+      package name in a project's README is not decided [live]
+    → Dolphin: run started 2026-12-04 and was stopped before it ended,
+      output not kept; Eglantine not run yet
   - [ ] 11.16 User runs one CMake project with a pkg-config dependency
     on a Fedora or Arch host (or a Fedora/Arch VM), if one is available;
     otherwise record that dnf and pacman were checked only by the 11.6
@@ -967,7 +979,7 @@
       brew/winget install-then-build path is checked only with a fake
       runner [simulated: no macOS or Windows host here; the 10.3/10.4
       CI matrix runs both] (2026-12-04)
-  - [ ] 11.18 Write tests, then add the README fallback (after 11.10,
+  - [X] 11.18 Write tests, then add the README fallback (after 11.10,
     11.12 and 11.13): `BuildPlan.fallback_steps`,
     `RunResult.fallback_used` / `.primary_failure`,
     `UI.review_fallback(failed, steps) -> bool`; the first plan review
@@ -980,11 +992,19 @@
     report; no fallback steps -> first failure as today; `prompts_asked`
     excludes the fallback review (`models.py`, `pipeline.py`, `cli.py`,
     `report.py` and their tests) [verify: auto-test]
+    → only a failed setup/build step starts the fallback (not an install
+      step); fallback configure steps go through the configure loop;
+      635 passed (2026-12-04)
+    → live: a local project whose Makefile fails and whose README says
+      `cc -o hello hello.c`, `--yes` in the apt container with Ollama
+      gemma4: preview listed the README step under "used only if the
+      main steps fail"; `make` failed, the fallback step ran, the result
+      named the main failure, and the built program printed its line
+      [live] (2026-12-04)
   - [X] 11.19 Write tests, then fix the review findings on the 11.13
     configure loop (clean-context review of 7fb98e8, 2026-12-04)
     [verify: auto-test]
-    → a, b, c, e, g, h done with tests first (17 new tests failed before
-      the fix); also fixed: a missing config file under `CMake Warning`
+    → a, b, c, e, g, h done; also fixed: a missing config file under `CMake Warning`
       (optional config-mode `find_package`) is not a need; the old test
       string for a required pkg-config miss lacked CMake's "required
       packages were not found" list and was corrected to the recorded

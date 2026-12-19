@@ -46,6 +46,13 @@ class FakeUI:
         self.reviewed = (plan, list(proposals), list(resolved))
         return self.approve
 
+    def review_fallback(self, failed, steps):
+        self.events.append("review_fallback")
+        self.fallback_reviewed = (failed, list(steps))
+        return self.approve_fallback
+
+    approve_fallback = True
+
     def choose(self, prompt, options):
         self.events.append("choose")
         return self.choice or options[0]
@@ -265,6 +272,120 @@ def test_a_failed_install_step_does_not_refresh_the_path():
     with pytest.raises(BuildFailedError):
         p.run(opts())
     assert "set_path" not in ui.events
+
+
+CARGO = ["cargo", "build", "--release"]
+README_STEPS = [st("build", "./autogen.sh", source=Source.PROSE, origin="README.md"),
+                st("build", "make", source=Source.PROSE, origin="README.md")]
+WITH_FALLBACK = COMPILED.model_copy(update={"fallback_steps": README_STEPS})
+
+
+def ran(runner):
+    return [s.command for s in runner.ran if s.kind == "build"]
+
+
+def test_failed_main_step_is_reviewed_and_the_fallback_steps_run_once():
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=WITH_FALLBACK, runner_kw={"fail_on": CARGO})
+    result = p.run(opts())
+    assert ran(runner) == [CARGO, "./autogen.sh", "make"]
+    failed, steps = ui.fallback_reviewed
+    assert failed.step.command == CARGO and failed.exit_code == 2 and "boom" in failed.output_tail
+    assert [s.command for s in steps] == ["./autogen.sh", "make"]
+    assert result.status == "ok" and result.fallback_used and result.primary_failure.step.command == CARGO
+    assert result.failed_step is None and result.prompts_asked == 0
+
+
+def test_yes_approves_the_fallback_without_asking():
+    ui = FakeUI(interactive=False)
+    p, runner, _ = make(ui, plan=WITH_FALLBACK, runner_kw={"fail_on": CARGO})
+    result = p.run(opts(yes=True))
+    assert "review_fallback" not in ui.events and ran(runner) == [CARGO, "./autogen.sh", "make"]
+    assert result.fallback_used and any("fallback" in n.lower() for n in ui.notices)
+
+
+def test_declined_fallback_is_exit_1_with_the_first_failure_and_runs_no_fallback_step():
+    ui = FakeUI()
+    ui.approve_fallback = False
+    p, runner, _ = make(ui, plan=WITH_FALLBACK, runner_kw={"fail_on": CARGO})
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    assert exc.value.exit_code == 1 and ran(runner) == [CARGO]
+    assert exc.value.result.failed_step.command == CARGO and not exc.value.result.fallback_used
+
+
+@pytest.mark.parametrize("error", [StepTimeoutError("slow"), CancelledError("ctrl-c")])
+def test_timeout_and_ctrl_c_never_start_the_fallback(error):
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=WITH_FALLBACK, runner_kw={"raise_on": (CARGO, error)})
+    with pytest.raises(type(error)):
+        p.run(opts())
+    assert "review_fallback" not in ui.events and ran(runner) == []
+
+
+def test_a_failed_fallback_reports_both_failures_and_does_not_fall_back_again():
+    ui = FakeUI()
+    p, runner, _ = make(ui, plan=WITH_FALLBACK, runner_kw={"fail_on": "make"})
+    runner.fail_on = None
+    original = runner.run
+
+    def run(step):
+        result = original(step)
+        if step.command in (CARGO, "make"):
+            return result.model_copy(update={"exit_code": 2, "output_tail": f"{step.command} broke"})
+        return result
+
+    runner.run = run
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    result = exc.value.result
+    assert ui.events.count("review_fallback") == 1 and ran(runner) == [CARGO, "./autogen.sh", "make"]
+    assert result.fallback_used and result.primary_failure.step.command == CARGO
+    assert result.failed_step.command == "make" and "make broke" in result.error_output
+
+
+def test_without_fallback_steps_the_first_failure_stands():
+    ui = FakeUI()
+    p, runner, _ = make(ui, runner_kw={"fail_on": CARGO})
+    with pytest.raises(BuildFailedError) as exc:
+        p.run(opts())
+    assert "review_fallback" not in ui.events and exc.value.result.primary_failure is None
+
+
+def test_a_failed_install_step_does_not_start_the_fallback():
+    ui = FakeUI()
+    p, _, _ = make(ui, plan=WITH_FALLBACK, runner_kw={"fail_on": "apt-get install -y x"})
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert "review_fallback" not in ui.events
+
+
+def test_fallback_configure_steps_go_through_the_configure_loop():
+    ui = FakeUI()
+    p, holder, _ = make_configuring(ui, [(1, MISSING["zlib"])])
+    plan = BuildPlan(project_kind="compiled", steps=[st("build", ["make", "-f", "ci.mk"])],
+                     fallback_steps=[CONFIGURE.model_copy(update={"source": Source.PROSE}), CMAKE_BUILD])
+    p.build_plan = lambda findings, **kw: plan.model_copy(deep=True)
+    original = p.make_runner
+
+    def make_runner(**kw):
+        runner = original(**kw)
+        runner.fail_on = ["make", "-f", "ci.mk"]
+        return runner
+
+    p.make_runner = make_runner
+    result = p.run(opts())
+    assert result.fallback_used and result.configure_rounds == [["zlib1g-dev"]]
+    assert holder["runner"].configures == 2
+
+
+def test_the_review_lists_the_fallback_steps():
+    ui = FakeUI()
+    p, _, _ = make(ui, plan=WITH_FALLBACK)
+    p.run(opts())
+    reviewed_plan, _, _ = ui.reviewed
+    assert [s.command for s in reviewed_plan.fallback_steps] == ["./autogen.sh", "make"]
+    assert "review_fallback" not in ui.events
 
 
 def test_yes_approves_without_asking_and_still_shows_the_plan():

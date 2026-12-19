@@ -56,6 +56,7 @@ class UI(Protocol):
     def notice(self, msg: str) -> None: ...
     def show_plan(self, plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed] = ()) -> None: ...
     def review(self, plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed]) -> bool: ...
+    def review_fallback(self, failed: StepResult, steps: list[Step]) -> bool: ...
     def choose(self, prompt: str, options: list[str]) -> str: ...
     def step_started(self, step: Step) -> None: ...
     def output(self, line: str) -> None: ...
@@ -145,6 +146,7 @@ class Pipeline:
         self.result = RunResult(status="ok")
         self._captured: list[str] | None = None
         self._installed: set[str] = set()
+        self._failure: StepResult | None = None
 
     def run(self, opts: RunOptions) -> RunResult:
         try:
@@ -260,6 +262,7 @@ class Pipeline:
             self._captured = None
 
     def _fail(self, step: Step, result: StepResult) -> None:
+        self._failure = result
         self.result.failed_step = step
         self.result.error_output = result.output_tail
         raise errors.BuildFailedError(f"Step failed with exit code {result.exit_code}: {_as_text(step.command)}")
@@ -353,6 +356,29 @@ class Pipeline:
         self._run_step(command, runner)
         return True
 
+    def _run_work(self, steps: list[Step], runner, plan: BuildPlan, opts: RunOptions, base: Path, loop: bool) -> None:
+        self._failure = None
+        for step in steps:
+            if loop and is_configure(step):
+                self._run_configure(step, runner, plan, opts, base)
+            else:
+                self._run_step(step, runner)
+
+    def _fall_back(self, exc: errors.BuildFailedError, runner, plan: BuildPlan, opts: RunOptions, base: Path,
+                   loop: bool) -> None:
+        """Runs the documents' steps once after a failed setup or build step; a timeout or Ctrl-C never gets here."""
+        failed = self._failure
+        if not plan.fallback_steps or failed is None or failed.step.kind not in ("setup", "build"):
+            raise exc
+        self.result.primary_failure = failed
+        if opts.yes:
+            self.ui.notice("The main steps failed; running the fallback steps from the documents (--yes)")
+        elif not self.ui.review_fallback(failed, plan.fallback_steps):
+            raise exc
+        self.result.fallback_used = True
+        self.result.failed_step = self.result.error_output = None
+        self._run_work(plan.fallback_steps, runner, plan, opts, base, loop)
+
     def _review(self, plan: BuildPlan, opts: RunOptions) -> None:
         resolved = self.result.resolved_needs
         if opts.yes:
@@ -411,11 +437,10 @@ class Pipeline:
                 self._run_step(step, runner)
             if install and not in_container:
                 runner.set_path(self.refresh_path(env.get("PATH", ""), self.host_os, home=self.home))
-            for step in work:
-                if loop and is_configure(step):
-                    self._run_configure(step, runner, plan, opts, Path(copy.path))
-                else:
-                    self._run_step(step, runner)
+            try:
+                self._run_work(work, runner, plan, opts, Path(copy.path), loop)
+            except errors.BuildFailedError as exc:
+                self._fall_back(exc, runner, plan, opts, Path(copy.path), loop)
 
             collected = self.collect(plan, copy.path, started, self.host_os)
             if collected.launch is not None:

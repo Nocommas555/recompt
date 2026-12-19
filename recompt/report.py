@@ -1,7 +1,7 @@
 import shlex
 from pathlib import Path
 
-from recompt.models import BuildPlan, InstallProposal, ResolvedNeed, RunResult, Source, Step
+from recompt.models import BuildPlan, InstallProposal, ResolvedNeed, RunResult, Source, Step, StepResult
 from recompt.source import strip_credentials
 
 
@@ -35,12 +35,24 @@ def _needs(plan: BuildPlan, resolved: list[ResolvedNeed]) -> list[str]:
     return lines
 
 
-def format_plan(plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed] = ()) -> str:
-    lines = [f"Plan ({plan.project_kind} project):"]
-    for step in plan.steps:
+def _step_lines(steps: list[Step]) -> list[str]:
+    lines = []
+    for step in steps:
         first, *rest = command_text(step.command).splitlines() or [""]
         lines.append(f"  {step.kind:7} {first}   {_from(step.origin, step.source)}")
         lines += [f"          {more}" for more in rest]
+    return lines
+
+
+def _output_lines(text: str | None) -> list[str]:
+    return [f"  {line}" for line in (text or "").splitlines()]
+
+
+def format_plan(plan: BuildPlan, proposals: list[InstallProposal], resolved: list[ResolvedNeed] = ()) -> str:
+    lines = [f"Plan ({plan.project_kind} project):", *_step_lines(plan.steps)]
+    if plan.fallback_steps:
+        lines.append("Fallback steps (used only if the main steps fail):")
+        lines += _step_lines(plan.fallback_steps)
     for target in plan.targets:
         lines.append(f"  target  {target.name}" + (f" -> {target.expected_path}" if target.expected_path else ""))
     installs = [p for p in proposals if p.packages and p.manager != "report-only"]
@@ -63,8 +75,25 @@ def format_plan(plan: BuildPlan, proposals: list[InstallProposal], resolved: lis
     return "\n".join(lines)
 
 
+def format_fallback_review(failed: StepResult, steps: list[Step]) -> str:
+    return "\n".join([
+        f"The main step failed (exit code {failed.exit_code}): {command_text(failed.step.command)}  "
+        f"{_from(failed.step.origin, failed.step.source)}",
+        "Last output:", *_output_lines(failed.output_tail),
+        "Fallback steps from the documents:", *_step_lines(steps),
+    ])
+
+
 def format_result(result: RunResult) -> str:
     lines = []
+    primary = result.primary_failure if result.fallback_used else None
+    if primary and result.status == "ok":
+        lines.append(f"Built with the fallback steps from the documents; the main step failed first: "
+                     f"{command_text(primary.step.command)}")
+    elif primary:
+        lines.append(f"The main step failed first: {command_text(primary.step.command)}  (from {primary.step.origin})")
+        lines += ["Its last output:", *_output_lines(primary.output_tail)]
+        lines.append("Then the fallback steps from the documents failed:")
     if result.status == "ok":
         if result.program_path:
             lines.append(f"Built program: {result.program_path}")

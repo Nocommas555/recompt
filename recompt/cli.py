@@ -9,9 +9,9 @@ from platformdirs import user_log_path
 from recompt import errors
 from recompt.config import load_config
 from recompt.llm import select_backend
-from recompt.models import InstallProposal, ResolvedNeed, RunResult, Step
+from recompt.models import InstallProposal, ResolvedNeed, RunResult, Step, StepResult
 from recompt.proc import current_os
-from recompt.report import RunLog, command_text, format_plan, format_result
+from recompt.report import RunLog, command_text, format_fallback_review, format_plan, format_result
 
 YES = {"y", "yes"}
 
@@ -55,6 +55,12 @@ class TerminalUI:
             self.warn("The plan needs your approval: run recompt in a terminal, or pass --yes to approve it")
             return False
         return self.ask("Run this plan? [y/N] ").strip().lower() in YES
+
+    def review_fallback(self, failed: StepResult, steps: list[Step]) -> bool:
+        self._print(format_fallback_review(failed, steps))
+        if not self.interactive:
+            return False
+        return self.ask("Run the fallback steps? [y/N] ").strip().lower() in YES
 
     def choose(self, prompt: str, options: list[str]) -> str:
         if not self.is_tty():

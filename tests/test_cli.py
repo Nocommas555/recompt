@@ -6,7 +6,7 @@ import pytest
 
 from recompt import errors
 from recompt.cli import TerminalUI, main, parse_args
-from recompt.models import BuildPlan, InstallProposal, ProposedPackage, RunResult, Source, Step
+from recompt.models import BuildPlan, InstallProposal, ProposedPackage, RunResult, Source, Step, StepResult
 
 
 def ui(tty=True, answers=()):
@@ -35,6 +35,27 @@ def test_review_without_a_terminal_is_declined():
     assert t.review(PLAN, BREW, []) is False
     assert "--yes" in err.getvalue()
     assert ui(tty=True)[0].interactive is True
+
+
+FAILED = StepResult(step=Step(kind="build", command=["cmake", "--build", "build"], source=Source.CI, origin="ci.yml"),
+                    exit_code=2, output_tail="ld: cannot find -lfoo")
+FALLBACK = [Step(kind="build", command="./autogen.sh && make", source=Source.PROSE, origin="README.md")]
+
+
+def test_fallback_review_shows_the_failure_and_the_document_steps_and_asks_default_no():
+    t, out, _ = ui(answers=[""])
+    assert t.review_fallback(FAILED, FALLBACK) is False
+    text = out.getvalue()
+    assert "cmake --build build" in text and "cannot find -lfoo" in text
+    [step] = [line for line in text.splitlines() if "autogen" in line]
+    assert "README.md" in step and "LLM" in step
+    t, _, _ = ui(answers=["y"])
+    assert t.review_fallback(FAILED, FALLBACK) is True
+
+
+def test_fallback_review_without_a_terminal_is_declined():
+    t, _, _ = ui(tty=False)
+    assert t.review_fallback(FAILED, FALLBACK) is False
 
 
 def test_yes_help_says_it_approves_the_plan_review(capsys):
