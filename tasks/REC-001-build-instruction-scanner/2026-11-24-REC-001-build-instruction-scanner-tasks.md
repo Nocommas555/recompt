@@ -950,14 +950,23 @@
     on a Fedora or Arch host (or a Fedora/Arch VM), if one is available;
     otherwise record that dnf and pacman were checked only by the 11.6
     smoke tests [verify: manual-run-user]
-  - [ ] 11.17 Write tests, then wire the host PATH refresh into the
+  - [X] 11.17 Write tests, then wire the host PATH refresh into the
     pipeline: after the install steps on a host runner (macOS, Windows,
     `--host-build`), the runner's environment gets
     `deps.refresh_path(...)`, so later steps find `cargo`, `go` and
     Homebrew tools installed in the same run; container runs unchanged.
     Pipeline test with a fake host runner checks the environment used
-    by the step after the install (`pipeline.py`, `deps.py`)
-    [verify: auto-test]
+    by the step after the install; the host runner looks up exec-step
+    programs in its own `PATH` (`pipeline.py`, `deps.py`,
+    `runners/host.py`) [verify: auto-test]
+    → `HostRunner.set_path` after passed install steps only; no install,
+      a failed install, container runs and Linux `--host-build` leave
+      `PATH` unchanged; 618 passed (2026-12-04)
+    → live on Linux: a real HostRunner runs a program from a folder
+      added by `set_path` and not on recompt's own `PATH` [live]; the
+      brew/winget install-then-build path is checked only with a fake
+      runner [simulated: no macOS or Windows host here; the 10.3/10.4
+      CI matrix runs both] (2026-12-04)
   - [ ] 11.18 Write tests, then add the README fallback (after 11.10,
     11.12 and 11.13): `BuildPlan.fallback_steps`,
     `RunResult.fallback_used` / `.primary_failure`,

@@ -19,7 +19,7 @@ class HostRunner:
         env: dict[str, str],
         timeout: float,
         on_output: OutputCallback,
-        which: Callable[[str], str | None] = shutil.which,
+        which: Callable[[str], str | None] | None = None,
         exists: Callable[[Path], bool] = os.path.exists,
         run_process=proc.run_process,
     ):
@@ -28,12 +28,16 @@ class HostRunner:
         self.env = env
         self.timeout = timeout
         self.on_output = on_output
-        self.which = which
+        self.which = which or (lambda name: shutil.which(name, path=self.env.get("PATH")))
         self.exists = exists
         self.run_process = run_process
 
     def start(self) -> None:
         pass
+
+    def set_path(self, path: str) -> None:
+        """Used by later steps, and by the program lookup, so tools installed in this run are found."""
+        self.env["PATH"] = path
 
     def kill(self) -> None:
         pass

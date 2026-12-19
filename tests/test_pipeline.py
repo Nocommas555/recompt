@@ -72,6 +72,10 @@ class FakeRunner:
         code = 2 if step.command == self.fail_on else 0
         return StepResult(step=step, exit_code=code, output_tail="error: boom" if code else "")
 
+    def set_path(self, path):
+        self.events.append("set_path")
+        self.path = path
+
     def kill(self):
         self.events.append("kill")
 
@@ -136,6 +140,8 @@ def make(ui, plan=COMPILED, host_os="linux", proposals=(INSTALL,), runner_kw=Non
         make_runner=make_runner,
         collect=lambda plan, workdir, started, host: events.append("collect") or (collected or Collected(programs=["/w/target/release/tool"])),
         run_id="r1",
+        refresh_path=lambda current, host, *, home: f"{current}|refreshed for {host} in {home}",
+        home="/home/me",
     )
     return p, runner, made
 
@@ -225,6 +231,40 @@ def test_host_installs_are_covered_by_the_one_review(host_os):
     assert ui.events.count("review") == 1
     assert ui.events.index("start") < ui.events.index("review") < ui.events.index("run:install")
     assert runner.ran[0].command == "apt-get install -y x"
+
+
+@pytest.mark.parametrize("host_os", ["macos", "windows"])
+def test_host_runner_gets_the_refreshed_path_after_the_installs_and_before_the_build(host_os, monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin")
+    ui = FakeUI()
+    p, runner, _ = make(ui, host_os=host_os, choice=None)
+    p.run(opts())
+    assert ui.events.index("run:install") < ui.events.index("set_path") < ui.events.index("run:build")
+    assert runner.path == f"/usr/bin|refreshed for {host_os} in /home/me"
+
+
+def test_no_install_step_leaves_the_host_path_unchanged():
+    ui = FakeUI()
+    p, _, _ = make(ui, host_os="macos", choice=None, proposals=())
+    p.run(opts())
+    assert "set_path" not in ui.events
+
+
+def test_container_runs_and_linux_host_builds_do_not_refresh_the_path():
+    ui = FakeUI()
+    p, _, _ = make(ui)
+    p.run(opts())
+    p, _, _ = make(ui)
+    p.run(opts(host_build=True))
+    assert "set_path" not in ui.events
+
+
+def test_a_failed_install_step_does_not_refresh_the_path():
+    ui = FakeUI()
+    p, _, _ = make(ui, host_os="macos", choice=None, runner_kw={"fail_on": "apt-get install -y x"})
+    with pytest.raises(BuildFailedError):
+        p.run(opts())
+    assert "set_path" not in ui.events
 
 
 def test_yes_approves_without_asking_and_still_shows_the_plan():

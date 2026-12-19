@@ -395,10 +395,17 @@ infrastructure with fakes. Only `cli` prompts or exits.
      elevates itself.
    - After the install steps on a host runner, the pipeline rebuilds
      `PATH` (`deps.refresh_path`) and gives it to the runner for the
-     remaining steps: known toolchain folders (cargo, Go, Homebrew
-     prefix) plus, on Windows, the user and machine `PATH` from the
-     registry. (Before the amendment `refresh_path` existed but was not
-     called.)
+     remaining steps (`HostRunner.set_path`): known toolchain folders
+     (cargo, Go, Homebrew prefix) plus, on Windows, the user and machine
+     `PATH` from the registry. Only when at least one install step ran
+     and passed; container runs and Linux `--host-build` (which
+     installs nothing) are unchanged. The host runner looks up a
+     program named by an exec step in its own `PATH`
+     (`shutil.which(name, path=…)`), not in recompt's process `PATH`;
+     otherwise a step like `cargo build` would still miss a tool
+     installed in the same run, and on Windows the program is found
+     only through that lookup. (Before the amendment `refresh_path`
+     existed but was not called; wired in 11.17.)
 
 6a. **System-need resolver** (`recompt/pkgmgr/resolve.py`, Linux only)
    - Runs after `runner.start()` and base setup, before the plan

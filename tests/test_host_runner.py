@@ -87,6 +87,34 @@ def test_run_uses_cwd_env_and_timeout():
     assert (result.exit_code, result.output_tail) == (2, "hello")
 
 
+def _tool(folder: Path, name: str) -> Path:
+    folder.mkdir()
+    program = folder / name
+    program.write_text("#!/bin/sh\necho ran\n")
+    program.chmod(0o755)
+    return program
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX executable bit")
+def test_programs_are_found_on_the_runners_own_path_and_set_path_changes_it(tmp_path):
+    first, second = _tool(tmp_path / "a", "mytool"), _tool(tmp_path / "b", "mytool")
+    r = HostRunner(workdir=tmp_path, host_os="linux", env={"PATH": str(first.parent)}, timeout=5,
+                   on_output=lambda _: None)
+    assert r.argv(step(["mytool", "--x"])) == [str(first), "--x"]
+    r.set_path(str(second.parent))
+    assert r.argv(step(["mytool"])) == [str(second)]
+    assert r.env["PATH"] == str(second.parent)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX executable bit")
+def test_a_tool_installed_during_the_run_runs_after_set_path(tmp_path):
+    out = []
+    r = HostRunner(workdir=tmp_path, host_os="linux", env={"PATH": "/usr/bin:/bin"}, timeout=5, on_output=out.append)
+    tool = _tool(tmp_path / "new-bin", "freshtool")
+    r.set_path(f"{tool.parent}:/usr/bin:/bin")
+    assert r.run(step(["freshtool"])).exit_code == 0 and out == ["ran"]
+
+
 def test_real_command_runs_and_times_out(tmp_path):
     out = []
     r = HostRunner(workdir=tmp_path, host_os="linux" if sys.platform != "win32" else "windows",

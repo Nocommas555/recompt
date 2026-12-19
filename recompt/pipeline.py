@@ -118,7 +118,11 @@ class Pipeline:
         choose_image=runners.host_image,
         resolve_needs=resolve.resolve_needs,
         check_names=resolve.check_names,
+        refresh_path=deps.refresh_path,
+        home: str | None = None,
     ):
+        self.refresh_path = refresh_path
+        self.home = home or str(Path.home())
         self.resolve_needs = resolve_needs
         self.check_names = check_names
         self.ui = ui
@@ -387,9 +391,10 @@ class Pipeline:
         install = self._dependencies(plan, opts)
         work = [s for s in plan.steps if s.kind in ("setup", "build")]
 
+        env = dict(os.environ)
         runner = self.make_runner(
             host_os=self.host_os, host_build=opts.host_build, workdir=copy.path, timeout=opts.timeout,
-            on_output=self._output, run_id=self.run_id, env=dict(os.environ), image=self.image,
+            on_output=self._output, run_id=self.run_id, env=env, image=self.image,
             log_command=getattr(self.ui, "log_command", None),
         )
         started = self.clock()
@@ -404,6 +409,8 @@ class Pipeline:
             self._installed = {pkg.name for p in self._proposals for pkg in p.packages}
             for step in install:
                 self._run_step(step, runner)
+            if install and not in_container:
+                runner.set_path(self.refresh_path(env.get("PATH", ""), self.host_os, home=self.home))
             for step in work:
                 if loop and is_configure(step):
                     self._run_configure(step, runner, plan, opts, Path(copy.path))
