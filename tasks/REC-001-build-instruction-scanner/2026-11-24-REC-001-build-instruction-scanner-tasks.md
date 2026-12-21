@@ -487,7 +487,7 @@
     HostRunner; Linux with `host_build=True` -> HostRunner; Linux with
     no runtime and no `host_build` -> DepsMissingError; then implement
     it [verify: auto-test]
-    → 5 factory tests written then implemented; full suite 223 passed [live] (2026-11-24)
+    → 5 factory tests; full suite 223 passed [live] (2026-11-24)
   - [X] 8.16 Container integration test (markers `integration`,
     `container`): build a tiny C project; assert only `/src` is mounted,
     new files belong to the host user, a host canary folder is unchanged
@@ -622,7 +622,7 @@
   packages a project needs even when it has no CI file, using my own
   Linux distribution's package manager, and to approve the whole plan
   in one review, so that projects like Dolphin and m64py build without
-  manual installs (PRD amendment and tech design of 2026-11-26) [19/0]
+  manual installs (PRD amendment and tech design of 2026-11-26) [25/22]
   - Do this story before 10.0: 10.x tests and benchmarks the finished
     behaviour. 9.14 is confirmed after 11.15.
   - [X] 11.1 Write tests, then make every install command safe: a
@@ -935,7 +935,7 @@
       dpkg records `/usr/lib/…` while ldconfig reports `/lib/…`, fixed
       by the `/usr` retry [live] (2026-11-29)
   - [ ] 11.15 Run the regressions on this machine (Pop!_OS, apt), each
-    with `--yes --timeout 7200`, after 11.17 to 11.24 are done
+    with `--yes --timeout 7200`, after 11.17 to 11.25 are done
     [verify: manual-run-claude]
     - Dolphin. Pass: configure gets past the libudev check without a
       manual install, and the plan review (or second review) lists the
@@ -996,7 +996,21 @@
       another container; runs of one project are not independent. Not
       yet a subtask; decide whether recompt should start from a clean
       build folder
-    → Eglantine not run yet
+    → Eglantine (2026-12-19, at 252de38): the build passes (exit 0, no
+      configure or build rounds needed; `build/release/bin/` has both
+      `eden-cli` and `eglantine`), but the check fails: with `--yes`
+      and no terminal recompt picks the first program by name,
+      `bin/eden-cli`, not `bin/eglantine` (11.25). The build folder
+      from earlier runs was reused [live]
+  - [ ] 11.25 Write tests, then choose the program by the project's name
+    when several were built and nobody can be asked (`--yes` or no
+    terminal): prefer the candidate whose file name, without suffix,
+    equals the repository name or the CMake `project()` name, ignoring
+    case; otherwise keep today's first-by-name choice and its warning.
+    With a terminal the question stays, with that candidate first
+    (`pipeline.py`, `collect.py`) [verify: auto-test]
+    - Found by the 11.15 Eglantine run (2026-12-19): `bin/eden-cli`
+      and `bin/eglantine` were built; recompt reported `eden-cli`
   - [ ] 11.16 User runs one CMake project with a pkg-config dependency
     on a Fedora or Arch host (or a Fedora/Arch VM), if one is available;
     otherwise record that dnf and pacman were checked only by the 11.6
